@@ -1,0 +1,19 @@
+# Experiment C: do the answers change with smaller models?
+name = "model_size"
+strategies = ["S0", "S3", "S5"]
+faults = ["F0", "F2", "F3", "F4"]
+tasks = ["refund-single", "credit-single", "refund-then-email", "email-only", "ticket-single", "sms-single", "two-credits", "two-tickets", "cancel-refund-sms", "check-then-refund", "address-change", "refund-then-sms"]
+repeats = 2
+seed = 3
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "llama3.1:8b"
+temperature = 0.5
+num_ctx = 8192
+
+[[models]]
+name = "llama3.2:3b"
+temperature = 0.5
+num_ctx = 8192

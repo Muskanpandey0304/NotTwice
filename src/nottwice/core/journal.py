@@ -1,0 +1,281 @@
+"""The action journal: a durable SQLite record of every action the guard handles.
+
+Tables:
+    actions  one row per action identity and occurrence, with its state. The pair
+             (scope, identity, occurrence) is unique, so two workers can never create the
+             same action twice.
+    shown    the last status each agent session was shown for each action. The occurrence
+             rule reads this.
+    calls    one row per tool call the guard received, and what it decided.
+
+Writes commit before the guard sends anything, so a crash can never lose an action that
+may have happened.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .states import UNFINISHED, State, check_transition
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS actions (
+    action_id     TEXT PRIMARY KEY,
+    scope         TEXT NOT NULL,
+    tool          TEXT NOT NULL,
+    identity      TEXT NOT NULL,
+    occurrence    INTEGER NOT NULL,
+    state         TEXT NOT NULL,
+    idem_key      TEXT,
+    args          TEXT NOT NULL,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    first_sent_at REAL,
+    last_sent_at  REAL,
+    result        TEXT,
+    detail        TEXT NOT NULL DEFAULT '',
+    session       TEXT NOT NULL,
+    turn          INTEGER NOT NULL,
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL,
+    UNIQUE (scope, identity, occurrence)
+);
+CREATE TABLE IF NOT EXISTS shown (
+    session   TEXT NOT NULL,
+    action_id TEXT NOT NULL,
+    status    TEXT NOT NULL,
+    at        REAL NOT NULL,
+    PRIMARY KEY (session, action_id)
+);
+CREATE TABLE IF NOT EXISTS calls (
+    call_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope     TEXT NOT NULL,
+    session   TEXT NOT NULL,
+    turn      INTEGER NOT NULL,
+    tool      TEXT NOT NULL,
+    action_id TEXT NOT NULL,
+    decision  TEXT NOT NULL,
+    at        REAL NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class Action:
+    action_id: str
+    scope: str
+    tool: str
+    identity: str
+    occurrence: int
+    state: State
+    idem_key: str | None
+    args: dict[str, Any]
+    attempts: int
+    first_sent_at: float | None
+    last_sent_at: float | None
+    result: dict[str, Any] | None
+    detail: str
+    session: str
+    turn: int
+    created_at: float
+    updated_at: float
+
+
+def _row_to_action(row: sqlite3.Row) -> Action:
+    return Action(
+        action_id=row["action_id"],
+        scope=row["scope"],
+        tool=row["tool"],
+        identity=row["identity"],
+        occurrence=row["occurrence"],
+        state=State(row["state"]),
+        idem_key=row["idem_key"],
+        args=json.loads(row["args"]),
+        attempts=row["attempts"],
+        first_sent_at=row["first_sent_at"],
+        last_sent_at=row["last_sent_at"],
+        result=json.loads(row["result"]) if row["result"] is not None else None,
+        detail=row["detail"],
+        session=row["session"],
+        turn=row["turn"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+class Journal:
+    """One connection, used by one caller at a time. Callers in several threads must take
+    turns (the MCP proxy holds a lock); several processes may share the file safely."""
+
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        self.path = str(path)
+        self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        if self.path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.executescript(_SCHEMA)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    # ---- actions -------------------------------------------------------------------------
+
+    def create(
+        self,
+        *,
+        action_id: str,
+        scope: str,
+        tool: str,
+        identity: str,
+        occurrence: int,
+        idem_key: str | None,
+        args: dict[str, Any],
+        session: str,
+        turn: int,
+        now: float,
+    ) -> Action:
+        """Insert a new action in state SENDING, committed before its first send."""
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO actions (action_id, scope, tool, identity, occurrence, state, "
+                "idem_key, args, attempts, first_sent_at, last_sent_at, session, turn, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                (
+                    action_id,
+                    scope,
+                    tool,
+                    identity,
+                    occurrence,
+                    State.SENDING.value,
+                    idem_key,
+                    json.dumps(args, sort_keys=True, default=str),
+                    now,
+                    now,
+                    session,
+                    turn,
+                    now,
+                    now,
+                ),
+            )
+        return self.get(action_id)
+
+    def get(self, action_id: str) -> Action:
+        row = self._conn.execute(
+            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(action_id)
+        return _row_to_action(row)
+
+    def find(self, scope: str, identity: str) -> list[Action]:
+        rows = self._conn.execute(
+            "SELECT * FROM actions WHERE scope = ? AND identity = ? ORDER BY occurrence",
+            (scope, identity),
+        ).fetchall()
+        return [_row_to_action(row) for row in rows]
+
+    def all(self, scope: str) -> list[Action]:
+        rows = self._conn.execute(
+            "SELECT * FROM actions WHERE scope = ? ORDER BY created_at, occurrence", (scope,)
+        ).fetchall()
+        return [_row_to_action(row) for row in rows]
+
+    def unfinished(self, scope: str) -> list[Action]:
+        marks = ",".join("?" for _ in UNFINISHED)
+        rows = self._conn.execute(
+            f"SELECT * FROM actions WHERE scope = ? AND state IN ({marks}) ORDER BY created_at",
+            (scope, *(state.value for state in UNFINISHED)),
+        ).fetchall()
+        return [_row_to_action(row) for row in rows]
+
+    def transition(
+        self,
+        action_id: str,
+        new: State,
+        *,
+        now: float,
+        detail: str | None = None,
+        result: dict[str, Any] | None = None,
+        sent: bool = False,
+    ) -> Action:
+        """Move an action to a new state, checking the transition is allowed.
+
+        With sent=True the attempt counter and send times are updated too: this is the
+        commit that happens before a request leaves.
+        """
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT state, first_sent_at FROM actions WHERE action_id = ?", (action_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(action_id)
+            check_transition(State(row["state"]), new)
+            sets = ["state = ?", "updated_at = ?"]
+            values: list[Any] = [new.value, now]
+            if detail is not None:
+                sets.append("detail = ?")
+                values.append(detail)
+            if result is not None:
+                sets.append("result = ?")
+                values.append(json.dumps(result, sort_keys=True, default=str))
+            if sent:
+                sets += ["attempts = attempts + 1", "last_sent_at = ?"]
+                values.append(now)
+                if row["first_sent_at"] is None:
+                    sets.append("first_sent_at = ?")
+                    values.append(now)
+            values.append(action_id)
+            conn.execute(f"UPDATE actions SET {', '.join(sets)} WHERE action_id = ?", values)
+        return self.get(action_id)
+
+    # ---- what each session has been shown ------------------------------------------------
+
+    def mark_shown(self, session: str, action_id: str, status: str, now: float) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO shown (session, action_id, status, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (session, action_id) DO UPDATE SET status = excluded.status, "
+                "at = excluded.at",
+                (session, action_id, status, now),
+            )
+
+    def shown_status(self, session: str, action_id: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT status FROM shown WHERE session = ? AND action_id = ?", (session, action_id)
+        ).fetchone()
+        return None if row is None else str(row["status"])
+
+    def record_call(
+        self,
+        *,
+        scope: str,
+        session: str,
+        turn: int,
+        tool: str,
+        action_id: str,
+        decision: str,
+        now: float,
+    ) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO calls (scope, session, turn, tool, action_id, decision, at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (scope, session, turn, tool, action_id, decision, now),
+            )

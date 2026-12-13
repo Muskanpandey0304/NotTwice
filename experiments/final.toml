@@ -1,0 +1,26 @@
+# The final run: held-out tasks and the held-out fault (F9), opened only after
+# docs/PREREGISTRATION.md is committed. Reported separately from the development results.
+name = "final"
+include_held_out = true
+strategies = ["S0", "S3", "S5"]
+faults = ["F0", "F2", "F3", "F9"]
+tasks = "heldout"
+repeats = 2
+seed = 7
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192
+
+[[models]]
+name = "llama3.1:8b"
+temperature = 0.5
+num_ctx = 8192
+
+[[models]]
+name = "llama3.2:3b"
+temperature = 0.5
+num_ctx = 8192

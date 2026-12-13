@@ -1,0 +1,10 @@
+# Decision records
+
+All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-design-decisions). Each decision made after the first design gets a short file here: copy [0000-template.md](0000-template.md) and give it the next number. Never edit an accepted record; write a new one that replaces it.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-guard-core-standard-library-only.md) | The guard core uses only the standard library (D11) | accepted |
+| [0002](0002-toml-and-a-standard-library-lab.md) | TOML configs and a standard-library lab (D12) | accepted |
+| [0003](0003-static-html-inspector.md) | A static HTML inspector instead of a Streamlit app (D13) | accepted |
+| [0004](0004-retry-escalated-keyed-actions.md) | Retry escalated Keyed and Natural actions on a later call (D14) | accepted |

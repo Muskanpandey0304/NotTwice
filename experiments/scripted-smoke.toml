@@ -1,0 +1,11 @@
+# A small grid with scripted agents: no model, runs in seconds. Used by CI and the tests.
+name = "scripted-smoke"
+strategies = ["S0", "S2", "S3", "S5"]
+faults = ["F0", "F2", "F3", "F7"]
+tasks = ["refund-single", "refund-then-email", "two-credits", "sms-single", "ticket-single"]
+repeats = 2
+seed = 1
+
+[[models]]
+backend = "scripted"
+name = "retry"

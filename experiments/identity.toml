@@ -1,0 +1,16 @@
+# Experiment B: can the guard tell a retry from an intended repeat?
+# Identity rules: S3 (new key per call), S4 (content hash), S5 (uncertainty-scoped),
+# S6 (keys chosen by the model). Tasks with intended repeats plus single-action controls.
+name = "identity"
+strategies = ["S3", "S4", "S5", "S6"]
+faults = ["F0", "F2", "F3"]
+tasks = ["two-credits", "two-tickets", "three-credits", "refund-single", "ticket-single", "two-orders-refund", "credit-single", "email-only"]
+repeats = 3
+seed = 2
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192

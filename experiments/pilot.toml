@@ -1,0 +1,24 @@
+# Week 4 pilot: about 20 runs per model. Measures time per run and clean-task success, and
+# picks the main model. Run it before anything long:  nottwice run experiments/pilot.toml
+name = "pilot"
+strategies = ["S0", "S5"]
+faults = ["F0", "F2"]
+tasks = ["refund-single", "refund-then-email", "two-credits", "ticket-single", "sms-single"]
+repeats = 1
+seed = 1
+max_model_calls = 20
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192
+
+[[models]]
+name = "llama3.1:8b"
+temperature = 0.5
+num_ctx = 8192
+
+[[models]]
+name = "llama3.2:3b"
+temperature = 0.5
+num_ctx = 8192

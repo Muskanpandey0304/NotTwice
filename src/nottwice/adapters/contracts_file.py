@@ -1,0 +1,55 @@
+"""Read tool contracts from a TOML file (used by the MCP proxy).
+
+[tools.refund]
+kind = "keyed"
+identify = ["order_id", "amount"]
+key_param = "idempotency_key"
+
+[tools.create_ticket]
+kind = "lookup"
+identify = ["customer_id", "category"]
+lookup_tool = "find_tickets"
+lookup_args = ["customer_id"]
+settle_seconds = 60
+
+[tools.send_sms]
+kind = "blind"
+identify = ["customer_id", "template"]
+"""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from nottwice.core import Blind, Contract, Keyed, Lookup, Natural
+
+
+def contract_from(name: str, raw: dict[str, Any]) -> Contract:
+    kind = raw.get("kind")
+    identify = tuple(str(field) for field in raw.get("identify", []))
+    if not identify:
+        raise ValueError(f"tool {name}: 'identify' must list at least one argument")
+    if kind == "keyed":
+        return Keyed(identify, key_param=str(raw.get("key_param", "idempotency_key")))
+    if kind == "lookup":
+        return Lookup(
+            identify,
+            lookup_tool=str(raw["lookup_tool"]),
+            lookup_args=tuple(raw.get("lookup_args", [])),
+            settle_seconds=float(raw["settle_seconds"]),
+            time_field=str(raw.get("time_field", "created_at")),
+            clock_skew_seconds=float(raw.get("clock_skew_seconds", 0.0)),
+        )
+    if kind == "blind":
+        return Blind(identify)
+    if kind == "natural":
+        return Natural(identify)
+    raise ValueError(f"tool {name}: kind must be keyed, lookup, blind or natural, not {kind!r}")
+
+
+def load_contracts(path: Path) -> dict[str, Contract]:
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    return {name: contract_from(name, entry) for name, entry in raw.get("tools", {}).items()}

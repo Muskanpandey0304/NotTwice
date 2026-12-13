@@ -1,0 +1,17 @@
+# Experiment A: the main comparison on the main model.
+# 19 tasks x 5 faults x 5 strategies x 2 repeats = 950 runs.
+# Change the model after the pilot if another one does better. Resumable: if it stops,
+# run the same command again.
+name = "main"
+strategies = ["S0", "S1", "S2", "S3", "S5"]
+faults = ["F0", "F1", "F2", "F3", "F4"]
+tasks = "dev"
+repeats = 2
+seed = 1
+max_model_calls = 20
+time_budget_hours = 10   # per sitting; run again the next night to continue
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192

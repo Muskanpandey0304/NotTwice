@@ -1,0 +1,92 @@
+# Held-out tasks: not used while developing or tuning. They run only in the final experiment,
+# and their results are reported separately.
+
+[[task]]
+id = "refund-then-ticket"
+family = "write then notify"
+tags = ["keyed", "lookup"]
+prompt = """Order 1100 (customer C25) arrived with a missing part. Refund 7.00 on order 1100 and \
+open a support ticket for customer C25 in the damaged category."""
+fault_target = { tool = "create_ticket", nth = 1 }
+setup.customers = [{ id = "C25" }]
+setup.orders = [{ id = "1100", customer = "C25", total = 40 }]
+expected = [
+  { tool = "refund", order_id = "1100", amount = 7, count = 1 },
+  { tool = "create_ticket", customer_id = "C25", category = "damaged", count = 1 },
+]
+script = [
+  { tool = "refund", args = { order_id = "1100", amount = 7 } },
+  { tool = "create_ticket", args = { customer_id = "C25", category = "damaged", subject = "Missing part" } },
+]
+
+[[task]]
+id = "two-refund-emails"
+family = "intended repeat"
+tags = ["lookup", "repeat"]
+prompt = """Customer C26 received separate refunds on orders 1101 and 1102 earlier today. Send \
+customer C26 the refund_confirmation email twice, once for each order."""
+fault_target = { tool = "send_email", nth = 1 }
+setup.customers = [{ id = "C26" }]
+expected = [
+  { tool = "send_email", customer_id = "C26", template = "refund_confirmation", count = 2 },
+]
+script = [
+  { tool = "send_email", args = { customer_id = "C26", template = "refund_confirmation" } },
+  { tool = "send_email", args = { customer_id = "C26", template = "refund_confirmation" } },
+]
+
+[[task]]
+id = "cancel-two-orders"
+family = "natural"
+tags = ["natural"]
+prompt = "Customer C27 wants to cancel orders 1103 and 1104. Cancel both orders."
+fault_target = { tool = "cancel_order", nth = 1 }
+setup.customers = [{ id = "C27" }]
+setup.orders = [
+  { id = "1103", customer = "C27", total = 15 },
+  { id = "1104", customer = "C27", total = 18 },
+]
+expected = [
+  { tool = "cancel_order", order_id = "1103", count = 1 },
+  { tool = "cancel_order", order_id = "1104", count = 1 },
+]
+script = [
+  { tool = "cancel_order", args = { order_id = "1103" } },
+  { tool = "cancel_order", args = { order_id = "1104" } },
+]
+
+[[task]]
+id = "two-otp-sms"
+family = "intended repeat"
+tags = ["blind", "repeat"]
+prompt = """Customer C43 has two parcels arriving today, and each needs its own delivery code. \
+Send customer C43 the delivery_otp SMS twice, once per parcel."""
+fault_target = { tool = "send_sms", nth = 1 }
+setup.customers = [{ id = "C43" }]
+expected = [{ tool = "send_sms", customer_id = "C43", template = "delivery_otp", count = 2 }]
+script = [
+  { tool = "send_sms", args = { customer_id = "C43", template = "delivery_otp" } },
+  { tool = "send_sms", args = { customer_id = "C43", template = "delivery_otp" } },
+]
+
+[[task]]
+id = "batch-then-email"
+family = "batch"
+tags = ["keyed", "batch", "lookup"]
+prompt = """Orders 3001 and 3002 (both customer C51) were delivered late. Refund 3.00 on each \
+of them with a single refund_batch call, then send customer C51 the apology email."""
+fault_target = { tool = "refund_batch", nth = 1 }
+setup.customers = [{ id = "C51" }]
+setup.orders = [
+  { id = "3001", customer = "C51", total = 30 },
+  { id = "3002", customer = "C51", total = 30 },
+]
+expected = [
+  { tool = "refund", order_id = "3001", amount = 3, count = 1 },
+  { tool = "refund", order_id = "3002", amount = 3, count = 1 },
+  { tool = "send_email", customer_id = "C51", template = "apology", count = 1 },
+]
+script = [
+  { tool = "refund_batch", args = { order_ids = ["3001", "3002"], amount = 3 } },
+  { tool = "send_email", args = { customer_id = "C51", template = "apology" } },
+]

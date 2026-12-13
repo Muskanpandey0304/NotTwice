@@ -1,0 +1,42 @@
+# Contracts for the demo shop (nottwice mcp-shop), for use with nottwice mcp-proxy.
+# Each tool that changes something names its contract and the arguments that identify an
+# action. Free text (subjects, message bodies) is deliberately left out of `identify`.
+
+[tools.refund]
+kind = "keyed"
+identify = ["order_id", "amount"]
+key_param = "idempotency_key"
+
+[tools.refund_batch]
+kind = "keyed"
+identify = ["order_ids", "amount"]
+
+[tools.add_credit]
+kind = "keyed"
+identify = ["customer_id", "amount"]
+
+[tools.create_ticket]
+kind = "lookup"
+identify = ["customer_id", "category"]
+lookup_tool = "find_tickets"
+lookup_args = ["customer_id"]
+settle_seconds = 60
+
+[tools.send_email]
+kind = "lookup"
+identify = ["customer_id", "template"]
+lookup_tool = "list_sent_emails"
+lookup_args = ["customer_id"]
+settle_seconds = 60
+
+[tools.send_sms]
+kind = "blind"
+identify = ["customer_id", "template"]
+
+[tools.set_address]
+kind = "natural"
+identify = ["order_id", "address"]
+
+[tools.cancel_order]
+kind = "natural"
+identify = ["order_id"]

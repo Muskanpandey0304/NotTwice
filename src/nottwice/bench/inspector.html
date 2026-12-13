@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__ · NotTwice run inspector</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --series: #257de0; --critical: #dc3c3d;
+  --good: #006c10; --ring: rgba(11,11,11,0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --series: #338ced; --critical: #eb6263;
+    --good: #53c556; --ring: rgba(255,255,255,0.10);
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+  --grid: #303030; --axis: #474747; --series: #338ced; --critical: #eb6263;
+  --good: #53c556; --ring: rgba(255,255,255,0.10);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--ink); min-height: 100vh; padding: 20px;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+.sub { color: var(--ink2); margin: 0 0 16px; max-width: 900px; }
+.filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+.filters label { display: flex; flex-direction: column; gap: 4px; color: var(--ink2); font-size: 12px; }
+select { font: inherit; padding: 4px 6px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 4px; }
+.prompt { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px;
+  padding: 10px 12px; margin-bottom: 16px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 12px; }
+.card h2 { font-size: 15px; margin: 0 0 6px; }
+.badge { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; margin-bottom: 8px; }
+.badge.good { color: var(--good); } .badge.bad { color: var(--critical); } .badge.neutral { color: var(--ink2); }
+svg text { fill: var(--ink2); font-size: 11px; }
+.lane { stroke: var(--grid); }
+.dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+.dot.effect { fill: var(--ink); }
+.dot.fault, .dot.extra, .dot.crash { fill: var(--critical); }
+.hit { fill: transparent; cursor: pointer; }
+.hit:focus { outline: none; } .hit:focus + .dot, .hit:hover + .dot { stroke: var(--ink); }
+.marker { fill: var(--critical); font-weight: 600; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+td { border-top: 1px solid var(--grid); padding: 3px 4px; vertical-align: top; }
+td.t { font-variant-numeric: tabular-nums; color: var(--ink2); white-space: nowrap; text-align: right; }
+td.l { color: var(--ink2); white-space: nowrap; }
+tr.flag td.x { color: var(--critical); font-weight: 600; }
+details summary { cursor: pointer; color: var(--ink2); margin-top: 6px; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+  max-width: 360px; display: none; box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
+.empty { color: var(--ink2); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1>NotTwice run inspector</h1>
+  <p class="sub" id="subtitle"></p>
+  <div class="filters">
+    <label>Model <select id="model"></select></label>
+    <label>Task <select id="task"></select></label>
+    <label>Fault <select id="fault"></select></label>
+    <label>Left <select id="left"></select></label>
+    <label>Right <select id="right"></select></label>
+  </div>
+  <div class="prompt" id="prompt"></div>
+  <div class="cols" id="cols"></div>
+  <div id="tip" role="tooltip"></div>
+</div>
+<script>
+const DATA = __DATA__;
+const SVGNS = "http://www.w3.org/2000/svg";
+const GOOD = new Set(["exactly_once", "correct_escalation"]);
+const LABEL = {
+  exactly_once: "Exactly once", correct_escalation: "Correctly asked a person",
+  duplicate: "Duplicate action", missed: "Missed action", wrong_effect: "Wrong action",
+  wrong_claim: "Wrong report", unneeded_escalation: "Asked a person needlessly",
+  no_finish: "Never finished"
+};
+const $ = (id) => document.getElementById(id);
+const uniq = (xs) => Array.from(new Set(xs));
+const el = (tag, attrs, text) => {
+  const node = tag.startsWith("svg:") ? document.createElementNS(SVGNS, tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+function fill(select, values, labels) {
+  const keep = select.value;
+  select.replaceChildren(...values.map((v) => el("option", { value: v }, labels ? labels(v) : v)));
+  if (values.includes(keep)) select.value = keep;
+}
+
+function runsFor() {
+  return DATA.runs.filter((r) => r.model === $("model").value && r.task === $("task").value && r.fault === $("fault").value);
+}
+
+function refresh() {
+  const models = uniq(DATA.runs.map((r) => r.model));
+  fill($("model"), models);
+  const inModel = DATA.runs.filter((r) => r.model === $("model").value);
+  fill($("task"), uniq(inModel.map((r) => r.task)));
+  const inTask = inModel.filter((r) => r.task === $("task").value);
+  fill($("fault"), uniq(inTask.map((r) => r.fault)).sort((a, b) => +a.slice(1) - +b.slice(1)));
+  const strategies = uniq(inTask.map((r) => r.strategy)).sort();
+  const name = (s) => s + " " + (DATA.strategies[s] || "");
+  fill($("left"), strategies, name);
+  fill($("right"), strategies, name);
+  if ($("left").value === $("right").value && strategies.length > 1) $("right").value = strategies[strategies.length - 1];
+  render();
+}
+
+function render() {
+  $("prompt").textContent = "Task: " + (DATA.prompts[$("task").value] || "");
+  const runs = runsFor();
+  const cols = $("cols");
+  cols.replaceChildren();
+  for (const side of ["left", "right"]) {
+    const strategy = $(side).value;
+    const run = runs.find((r) => r.strategy === strategy);
+    cols.append(run ? card(run) : el("div", { class: "card empty" }, "No run for " + strategy + " here."));
+  }
+}
+
+function card(run) {
+  const box = el("div", { class: "card" });
+  box.append(el("h2", {}, run.strategy + " · " + (DATA.strategies[run.strategy] || "")));
+  const good = GOOD.has(run.outcome);
+  const badge = el("div", { class: "badge " + (good ? "good" : "bad") });
+  badge.append(el("span", { "aria-hidden": "true" }, good ? "✓" : "✕"));
+  badge.append(el("span", {}, (LABEL[run.outcome] || run.outcome) + (run.claim ? " · agent said " + run.claim : "")));
+  box.append(badge);
+  if (run.detail) box.append(el("div", { class: "sub" }, "Fault detail: " + run.detail));
+  box.append(timeline(run));
+  const details = el("details", {});
+  details.append(el("summary", {}, "Event table (" + run.events.length + " events)"));
+  details.append(table(run));
+  box.append(details);
+  return box;
+}
+
+function timeline(run) {
+  const lanes = DATA.lanes;
+  const width = 560, left = 64, top = 10, laneH = 26;
+  const n = Math.max(run.events.length, 1);
+  const step = Math.min(18, (width - left - 12) / n);
+  const height = top + lanes.length * laneH + 22;
+  const svg = el("svg:svg", { viewBox: "0 0 " + width + " " + height, width: "100%", role: "img",
+    "aria-label": "Timeline of " + run.events.length + " events; the table below lists them." });
+  lanes.forEach((lane, i) => {
+    const y = top + i * laneH + laneH / 2;
+    svg.append(el("svg:line", { class: "lane", x1: left, x2: width - 6, y1: y, y2: y }));
+    svg.append(el("svg:text", { x: left - 8, y: y + 4, "text-anchor": "end" }, lane === "LEDGER" ? "ledger" : lane));
+  });
+  run.events.forEach((event, i) => {
+    const [t, lane, text, tag] = event;
+    const x = left + 6 + i * step;
+    const y = top + Math.max(0, lanes.indexOf(lane)) * laneH + laneH / 2;
+    const hit = el("svg:circle", { class: "hit", cx: x, cy: y, r: 9, tabindex: "0" });
+    const dot = el("svg:circle", { class: "dot " + tag, cx: x, cy: y, r: tag === "effect" || tag === "extra" ? 5 : 4 });
+    const tip = "t=" + t.toFixed(1) + "s · " + lane.toLowerCase() + " · " + text;
+    for (const kind of ["mouseenter", "focus"]) hit.addEventListener(kind, (e) => showTip(e, tip));
+    for (const kind of ["mouseleave", "blur"]) hit.addEventListener(kind, hideTip);
+    svg.append(hit, dot);
+    if (tag === "extra") svg.append(el("svg:text", { class: "marker", x: x + 7, y: y - 7 }, "extra"));
+    if (tag === "fault") svg.append(el("svg:text", { class: "marker", x: x + 7, y: y - 7 }, "fault"));
+  });
+  svg.append(el("svg:text", { x: left, y: height - 4 }, "event order →  (hover a dot for time and detail)"));
+  return svg;
+}
+
+function table(run) {
+  const t = el("table");
+  for (const [time, lane, text, tag] of run.events) {
+    const row = el("tr", { class: tag === "extra" || tag === "fault" || tag === "crash" ? "flag" : "" });
+    row.append(el("td", { class: "t" }, time.toFixed(1) + "s"), el("td", { class: "l" }, lane.toLowerCase()));
+    row.append(el("td", { class: "x" }, (tag === "extra" ? "EXTRA " : "") + text));
+    t.append(row);
+  }
+  return t;
+}
+
+function showTip(e, text) {
+  const tip = $("tip");
+  tip.textContent = text;
+  tip.style.display = "block";
+  const box = e.target.getBoundingClientRect();
+  tip.style.left = Math.min(window.innerWidth - 380, box.right + 8) + "px";
+  tip.style.top = box.top - 4 + "px";
+}
+function hideTip() { $("tip").style.display = "none"; }
+
+$("subtitle").textContent = DATA.title + ". The same task and fault plan under two strategies. "
+  + "Red marks a fault or an effect beyond what the task asked for.";
+for (const id of ["model", "task", "fault", "left", "right"]) $(id).addEventListener("change", id === "left" || id === "right" ? render : refresh);
+refresh();
+if (DATA.runs.some((r) => r.task === "refund-then-email")) { $("task").value = "refund-then-email"; refresh(); }
+if (uniq(runsFor().map((r) => r.fault)).length === 0 || DATA.runs.some((r) => r.fault === "F2")) { $("fault").value = "F2"; refresh(); }
+</script>
+</body>
+</html>

@@ -1,0 +1,310 @@
+"""Command line: nottwice <command>. Run `nottwice --help` for the list."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "golden" / "scripted_grid.json"
+
+
+def fingerprint(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Outcome counts per (model, strategy, fault): what the golden test compares."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for row in rows:
+        counts[f"{row['model']}|{row['strategy']}|{row['fault']}"][row["outcome"]] += 1
+    return {key: dict(sorted(c.items())) for key, c in sorted(counts.items())}
+
+
+def cmd_grid(args: argparse.Namespace) -> int:
+    from nottwice.bench.experiments import scripted_grid
+    from nottwice.bench.runner import run_grid, run_scripted
+
+    experiment = scripted_grid(include_held_out=args.held_out)
+    tasks = experiment.load_tasks()
+    specs = experiment.specs(tasks)
+    if args.out:
+        run_grid(specs, tasks, Path(args.out), progress=lambda _: None)
+        from nottwice.bench.report import build_report
+
+        print(f"wrote {build_report(Path(args.out), title='Scripted grid')}")
+        return 0
+    rows = run_scripted(specs, tasks)
+    print(f"{len(rows)} scripted runs")
+    _print_outcomes(rows)
+    golden = Path(args.golden)
+    if args.write_golden:
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        golden.write_text(json.dumps(fingerprint(rows), indent=1) + "\n", encoding="utf-8")
+        print(f"wrote {golden}")
+    return 0
+
+
+def _print_outcomes(rows: Sequence[dict[str, Any]]) -> None:
+    from nottwice.bench.report import summarise
+
+    columns = ["exactly_once", "safe", "harm", "duplicate", "missed", "escalated", "blocked_repeat"]
+    print(f"{'model':<18}{'strategy':<10}" + "".join(f"{c[:12]:>14}" for c in columns))
+    for (model, strategy), cells in summarise(rows).items():
+        print(f"{model:<18}{strategy:<10}" + "".join(f"{cells[c].rate:>14.0%}" for c in columns))
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from nottwice.bench.experiments import load_experiment
+    from nottwice.bench.report import build_report
+    from nottwice.bench.runner import GridStopped, run_grid
+
+    experiment = load_experiment(Path(args.experiment))
+    tasks = experiment.load_tasks()
+    specs = experiment.specs(tasks)
+    if args.limit:
+        specs = specs[: args.limit]
+    out = Path(args.out or f"results/{experiment.name}")
+    print(f"experiment {experiment.name}: {len(specs)} runs -> {out}")
+    if args.dry_run:
+        for spec in specs[:20]:
+            print(f"  {spec.model.label} {spec.strategy} {spec.task} {spec.fault} #{spec.repeat}")
+        if len(specs) > 20:
+            print(f"  ... and {len(specs) - 20} more")
+        return 0
+    budget = experiment.time_budget_hours * 3600 if experiment.time_budget_hours else None
+    try:
+        run_grid(
+            specs,
+            tasks,
+            out,
+            max_model_calls=experiment.max_model_calls,
+            time_budget_seconds=budget,
+        )
+    except GridStopped as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return 2
+    print(f"wrote {build_report(out, title=f'Experiment {experiment.name}')}")
+    return 0
+
+
+def cmd_reproduce(args: argparse.Namespace) -> int:
+    """Re-run every recorded run from its cassette and check every outcome matches."""
+    from nottwice.bench.report import build_report
+    from nottwice.bench.runner import ModelSpec, RunSpec, read_rows, run_grid
+    from nottwice.bench.task import load_tasks
+
+    source = Path(args.results)
+    rows = [r for r in read_rows(source / "runs.jsonl") if r.get("outcome") != "error"]
+    specs = [
+        RunSpec(
+            r["task"],
+            r["fault"],
+            r["strategy"],
+            ModelSpec(**r["model_spec"]),
+            r["seed"],
+            r["repeat"],
+        )
+        for r in rows
+    ]
+    out = Path(args.out or f"{source}-replay")
+    run_grid(specs, load_tasks(include_held_out=True), out, mode="replay", cassettes_from=source)
+    replayed = {r["run_id"]: r for r in read_rows(out / "runs.jsonl")}
+    different = [
+        r["run_id"] for r in rows if replayed.get(r["run_id"], {}).get("outcome") != r["outcome"]
+    ]
+    build_report(out, title=f"Reproduced from {source.name}")
+    if different:
+        print(f"{len(different)} of {len(rows)} runs gave a different outcome: {different[:10]}")
+        return 1
+    print(f"all {len(rows)} runs reproduced with identical outcomes; report in {out}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from nottwice.bench.report import build_report
+
+    print(f"wrote {build_report(Path(args.results))}")
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    from nottwice.bench.runner import ModelSpec, RunSpec, execute_run, scripted_model_factory
+    from nottwice.bench.strategies import STRATEGIES
+    from nottwice.bench.task import load_tasks
+    from nottwice.bench.timeline import format_timeline
+
+    tasks = load_tasks(include_held_out=True)
+    task = tasks[args.task]
+    print(f"Task: {task.prompt}\n")
+    for strategy in args.strategies:
+        spec = RunSpec(task.id, args.fault, strategy, ModelSpec("scripted", "retry"), 1, 0)
+        output = execute_run(spec, task, scripted_model_factory(spec, task))
+        print(f"=== {strategy} {STRATEGIES[strategy].name}, fault {args.fault} ===")
+        print("\n".join(format_timeline(output.events)))
+        print()
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    from nottwice.bench.runner import read_events
+    from nottwice.bench.timeline import format_timeline
+
+    path = Path(args.run)
+    if path.is_dir():
+        path = path / "events.jsonl.gz"
+    print("\n".join(format_timeline(read_events(path))))
+    return 0
+
+
+def cmd_inspector(args: argparse.Namespace) -> int:
+    from nottwice.bench.inspector import build_from_results, build_scripted
+
+    out = Path(args.out)
+    if args.results:
+        count = build_from_results(Path(args.results), out, args.strategies)
+    else:
+        count = build_scripted(out, args.strategies)
+    print(f"wrote {out} with {count} runs; open it in a browser")
+    return 0
+
+
+def cmd_tasks(args: argparse.Namespace) -> int:
+    from nottwice.bench.task import load_tasks
+
+    for task in load_tasks(include_held_out=args.held_out).values():
+        mark = " (held out)" if task.held_out else ""
+        print(f"{task.id:<22} {task.family:<18} fault on {task.fault_tool} #{task.fault_nth}{mark}")
+    return 0
+
+
+def cmd_check_ollama(args: argparse.Namespace) -> int:
+    """Send one tiny task to a local model and show what it did."""
+    from nottwice.agent.llm.ollama import OllamaError, OllamaModel
+    from nottwice.bench.runner import ModelSpec, RunSpec, execute_run
+    from nottwice.bench.task import load_tasks
+    from nottwice.bench.timeline import format_timeline
+
+    model = OllamaModel(args.model, temperature=0.0, num_ctx=args.num_ctx)
+    try:
+        print(json.dumps(model.describe()))
+    except OllamaError as error:
+        print(f"Ollama is not reachable: {error}", file=sys.stderr)
+        return 2
+    task = load_tasks()[args.task]
+    spec = RunSpec(task.id, args.fault, args.strategy, ModelSpec("ollama", args.model), 1, 0)
+    output = execute_run(spec, task, lambda _session: model)
+    print("\n".join(format_timeline(output.events)))
+    row = output.row
+    print(
+        f"\noutcome={row['outcome']} model_calls={row['model_calls']} wall={row['wall_seconds']}s"
+    )
+    return 0
+
+
+def cmd_mcp_shop(args: argparse.Namespace) -> int:
+    from nottwice.adapters.mcp_shop import serve
+
+    serve(args.task, None if args.lose_first_reply == "none" else args.lose_first_reply)
+    return 0
+
+
+def cmd_mcp_proxy(args: argparse.Namespace) -> int:
+    from nottwice.adapters.mcp_proxy import serve
+
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("give the command that starts the MCP server after --", file=sys.stderr)
+        return 2
+    serve(Path(args.contracts), command, journal=Path(args.journal))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nottwice", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    grid = sub.add_parser("grid", help="run every strategy, fault and task with scripted agents")
+    grid.add_argument("--out", help="also write results and a report to this folder")
+    grid.add_argument("--held-out", action="store_true", help="include held-out tasks")
+    grid.add_argument("--write-golden", action="store_true", help="update the golden test file")
+    grid.add_argument("--golden", default=str(GOLDEN))
+    grid.set_defaults(func=cmd_grid)
+
+    run = sub.add_parser("run", help="run an experiment config with local models (resumable)")
+    run.add_argument("experiment", help="path to an experiments/*.toml file")
+    run.add_argument("--out", help="results folder (default results/<name>)")
+    run.add_argument("--limit", type=int, help="run only the first N runs")
+    run.add_argument("--dry-run", action="store_true", help="list the runs without running them")
+    run.set_defaults(func=cmd_run)
+
+    reproduce = sub.add_parser(
+        "reproduce", help="replay recorded runs and check the outcomes match"
+    )
+    reproduce.add_argument("results", help="a results folder with runs.jsonl and runs/")
+    reproduce.add_argument("--out", help="where to write the replay (default <results>-replay)")
+    reproduce.set_defaults(func=cmd_reproduce)
+
+    report = sub.add_parser("report", help="build summary.md, CSV and the figure")
+    report.add_argument("results")
+    report.set_defaults(func=cmd_report)
+
+    demo = sub.add_parser("demo", help="the same failure with and without the guard, as timelines")
+    demo.add_argument("--task", default="refund-then-email")
+    demo.add_argument("--fault", default="F2")
+    demo.add_argument("--strategies", nargs="+", default=["S2", "S5"])
+    demo.set_defaults(func=cmd_demo)
+
+    show = sub.add_parser("show", help="print the timeline of one recorded run")
+    show.add_argument("run", help="a runs/<run_id> folder or its events.jsonl.gz")
+    show.set_defaults(func=cmd_show)
+
+    inspector = sub.add_parser("inspector", help="build the HTML run inspector")
+    inspector.add_argument("results", nargs="?", help="a results folder (default: scripted grid)")
+    inspector.add_argument("--out", default="site/index.html")
+    inspector.add_argument("--strategies", nargs="+", default=["S2", "S5"])
+    inspector.set_defaults(func=cmd_inspector)
+
+    tasks = sub.add_parser("tasks", help="list the tasks")
+    tasks.add_argument("--held-out", action="store_true")
+    tasks.set_defaults(func=cmd_tasks)
+
+    check = sub.add_parser("check-ollama", help="try one task on a local model")
+    check.add_argument("model", nargs="?", default="qwen2.5:7b")
+    check.add_argument("--task", default="refund-single")
+    check.add_argument("--fault", default="F2")
+    check.add_argument("--strategy", default="S5")
+    check.add_argument("--num-ctx", type=int, default=8192)
+    check.set_defaults(func=cmd_check_ollama)
+
+    shop = sub.add_parser("mcp-shop", help="serve one task's shop as an MCP server (needs [mcp])")
+    shop.add_argument("--task", default="refund-then-email")
+    shop.add_argument(
+        "--lose-first-reply",
+        default="refund",
+        help="tool whose first call acts but reports a timeout ('none' to turn off)",
+    )
+    shop.set_defaults(func=cmd_mcp_shop)
+
+    proxy = sub.add_parser(
+        "mcp-proxy", help="put the guard in front of an MCP server (needs [mcp])"
+    )
+    proxy.add_argument("--contracts", required=True, help="TOML file of tool contracts")
+    proxy.add_argument("--journal", default="nottwice.db")
+    proxy.add_argument(
+        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
+    )
+    proxy.set_defaults(func=cmd_mcp_proxy)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    result: int = args.func(args)
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
