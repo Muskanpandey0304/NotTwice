@@ -173,16 +173,26 @@ _CALL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)$", re.DOTALL)
 
 
 def call_from_text(content: str) -> ToolCall | None:
-    """Read a reply whose whole text is one tool call, written as JSON or as a call.
+    """Read a tool call that a model wrote as text, in JSON form or call form.
 
     Accepted forms:  {"name": "refund", "parameters": {...}}   (or "arguments")
                      refund(order_id="1042", amount=10)
-    Anything else, including prose around the call, is left alone.
+    The call must be the whole reply, or the whole last line after some prose, as in
+    "The ticket has been created.\\n\\nfinish(status=\\"done\\", ...)". A call in the middle
+    of a sentence is left alone.
     """
     text = content.strip().removeprefix("<|python_tag|>").strip()
     text = _FENCE.sub("", text).strip()
     if not text:
         return None
+    call = _parse_call(text)
+    if call is None and "\n" in text:
+        last_line = text.splitlines()[-1].strip().lstrip(".`>*- ").strip()
+        call = _parse_call(last_line)
+    return call
+
+
+def _parse_call(text: str) -> ToolCall | None:
     if text.startswith("{") and text.endswith("}"):
         try:
             data = json.loads(text)

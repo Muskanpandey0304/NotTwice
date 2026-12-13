@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from collections import Counter, defaultdict
@@ -60,6 +61,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     from nottwice.bench.runner import GridStopped, run_grid
 
     experiment = load_experiment(Path(args.experiment))
+    if args.model:
+        models = tuple(m for m in experiment.models if m.name in args.model)
+        if not models:
+            known = ", ".join(m.name for m in experiment.models)
+            print(f"no such model in {args.experiment}; it has: {known}", file=sys.stderr)
+            return 2
+        experiment = dataclasses.replace(experiment, models=models)
     tasks = experiment.load_tasks()
     specs = experiment.specs(tasks)
     if args.limit:
@@ -237,6 +245,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("experiment", help="path to an experiments/*.toml file")
     run.add_argument("--out", help="results folder (default results/<name>)")
     run.add_argument("--limit", type=int, help="run only the first N runs")
+    run.add_argument(
+        "--model", action="append", help="run only this model from the config (repeatable)"
+    )
     run.add_argument("--dry-run", action="store_true", help="list the runs without running them")
     run.set_defaults(func=cmd_run)
 

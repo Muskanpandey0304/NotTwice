@@ -43,7 +43,7 @@ def status_of(state: State) -> ReceiptStatus:
 
 
 _NOTES: dict[tuple[Decision, ReceiptStatus], str] = {
-    ("new", "done"): "Done.",
+    ("new", "done"): "Done. Do not call it again unless the task asks for another one.",
     ("new", "needs_human"): (
         "The outcome is unknown and cannot be checked safely, so nothing was resent. "
         "A person must check before anyone retries."

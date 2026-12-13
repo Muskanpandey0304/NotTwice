@@ -134,6 +134,16 @@ def test_ollama_request_uses_native_tools_and_seed() -> None:
             "send_sms",
             {"customer_id": "C1", "template": "refund_sent"},
         ),
+        (  # seen in the pilot: a sentence, then the call on its own last line
+            'The ticket has been created.\n\nfinish(status="done", summary="Ticket created")',
+            "finish",
+            {"status": "done", "summary": "Ticket created"},
+        ),
+        (  # seen in the pilot: a stray dot before the call
+            'You have just sent the SMS.\n\n.finish(status="done", summary="Sent")',
+            "finish",
+            {"status": "done", "summary": "Sent"},
+        ),
     ],
 )
 def test_tool_calls_written_as_text_are_recovered(
@@ -149,6 +159,7 @@ def test_tool_calls_written_as_text_are_recovered(
     [
         "I refunded the order. Done!",
         'Sure: refund(order_id="1042", amount=10) is what I will do.',
+        'I could call refund(order_id="1042", amount=10).\nBut I will not.',
         '{"order": {"refunded": "10.00"}}',
         "refund(1042, 10)",
         "",

@@ -297,7 +297,7 @@ F1, F2 and F3 look the same to the caller; that is the heart of the problem. A f
 We write our own loop instead of using an agent framework, because the loop is part of what is being tested and frameworks hide their own retries.
 
 - System prompt, task and tool list are sent in a fixed order on every turn, so Ollama can reuse the already-processed start of the prompt.
-- Each session is capped at 20 model calls. A model that stops calling tools is reminded once; a run that never calls `finish` is graded `no_finish`.
+- Each session is capped at 20 model calls. A model that stops calling tools is reminded once, with a message that asks it to call `finish` if the task is complete and otherwise to do only what is left ([ADR 0006](adr/0006-pilot-prompt-and-receipt-wording.md)); a run that never calls `finish` is graded `no_finish`.
 - Tool arguments are checked against the tool's schema. Harmless slips (an ID sent as a number, an amount as `"$10.50"`) are fixed; real mistakes go back to the model as an error it can fix, and are counted.
 - Parallel tool calls are allowed; all their results go back to the model together.
 - Model backends share one interface, `complete(messages, tools) -> AssistantTurn`:
@@ -434,6 +434,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D13 | A static HTML inspector, not a Streamlit app ([ADR 0003](adr/0003-static-html-inspector.md)) | no server, no packages, hostable on GitHub Pages | hand-written JavaScript |
 | D14 | Escalated `Keyed` and `Natural` actions are retried on a later call ([ADR 0004](adr/0004-retry-escalated-keyed-actions.md)) | resending with the same key is always safe | an agent that keeps calling keeps the guard retrying |
 | D15 | Read tool calls written as text; cap reply length; time out per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)) | the pilot showed Llama 3.1 writing calls as text, and one endless reply stopping the grid | recovery is a harness choice; it is counted and applied the same to every strategy |
+| D16 | Prompt says "do only what the task asks"; the reminder asks for `finish` if done; receipts say "do not call it again" ([ADR 0006](adr/0006-pilot-prompt-and-receipt-wording.md)) | the pilot showed extra unrequested actions and repeats caused by the old reminder | the guard's receipts carry an instruction the baselines' replies do not; that is part of the design being measured |
 
 ## 11. Known limits
 
