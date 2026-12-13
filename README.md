@@ -1,5 +1,10 @@
 # NotTwice
 
+[![ci](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml/badge.svg)](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+[![Run inspector](https://img.shields.io/badge/run%20inspector-live-brightgreen)](https://muskanpandey0304.github.io/NotTwice/)
+
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
 > **Status:** the guard, the lab, the tests and the tooling are built. The experiments with local models have not been run yet, so the numbers below come from scripted agents, not from a model.
@@ -10,7 +15,9 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What it looks like
 
-`nottwice demo` runs one task with a lost reply, without and with the guard:
+**[Open the run inspector](https://muskanpandey0304.github.io/NotTwice/)**: pick any task and fault, and see the same run with and without the guard, side by side.
+
+`nottwice demo` shows the same in the terminal, for one task with a lost reply:
 
 ```
 === S2 blind retries, fault F2 ===
@@ -125,3 +132,7 @@ uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command t
 ## Prior work
 
 This project builds on Li (2026), [*Where Does Exactly-Once Live?*](https://arxiv.org/abs/2609.29095); Trofimov and Novikov (2026), [*Agent Recovery Gone Wrong*](https://arxiv.org/abs/2611.31554); [IdempotencyBench](https://github.com/gssanjana4/idempotencybench); and [faultline](https://github.com/pritichaudhariii/faultline). The guard, the fault sandbox and the finding that request IDs help are not new. What this project adds is a measurement of telling retries from intended repeats, of what safety costs in escalations and missed actions, and of how this changes on small local models. The full list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#references).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
