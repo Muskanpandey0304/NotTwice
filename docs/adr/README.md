@@ -8,3 +8,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0002](0002-toml-and-a-standard-library-lab.md) | TOML configs and a standard-library lab (D12) | accepted |
 | [0003](0003-static-html-inspector.md) | A static HTML inspector instead of a Streamlit app (D13) | accepted |
 | [0004](0004-retry-escalated-keyed-actions.md) | Retry escalated Keyed and Natural actions on a later call (D14) | accepted |
+| [0005](0005-recover-text-tool-calls.md) | Read tool calls written as text, cap reply length, time out per run (D15) | accepted |

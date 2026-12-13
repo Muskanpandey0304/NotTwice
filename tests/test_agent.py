@@ -6,11 +6,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nottwice.agent.llm.base import AssistantTurn, Message, ToolCall
 from nottwice.agent.llm.cassette import Cassette, RecordingModel
-from nottwice.agent.llm.ollama import OllamaModel, parse_response
+from nottwice.agent.llm.ollama import ModelTimeout, OllamaModel, parse_response
 from nottwice.agent.loop import run_session
 from nottwice.agent.schema import coerce_and_check
+from nottwice.bench import runner
 from nottwice.bench.runner import ModelSpec, RunSpec, execute_run
 from nottwice.bench.task import load_tasks
 from nottwice.sim import catalog
@@ -104,8 +107,116 @@ def test_ollama_request_uses_native_tools_and_seed() -> None:
     body = OllamaModel("m", temperature=0.5, seed=7, num_ctx=4096).request_body(
         [], catalog.model_tools()
     )
-    assert body["options"] == {"temperature": 0.5, "seed": 7, "num_ctx": 4096}
+    assert body["options"] == {"temperature": 0.5, "seed": 7, "num_ctx": 4096, "num_predict": 1024}
     assert body["tools"][0]["type"] == "function"
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "arguments"),
+    [
+        (
+            'finish(status="done", summary="Refunded.")',
+            "finish",
+            {"status": "done", "summary": "Refunded."},
+        ),
+        (
+            '{"name": "refund", "parameters": {"order_id": "1042", "amount": 10}}',
+            "refund",
+            {"order_id": "1042", "amount": 10},
+        ),
+        (
+            '```json\n{"name": "get_order", "arguments": {"order_id": "7"}}\n```',
+            "get_order",
+            {"order_id": "7"},
+        ),
+        (
+            '<|python_tag|>send_sms(customer_id="C1", template="refund_sent")',
+            "send_sms",
+            {"customer_id": "C1", "template": "refund_sent"},
+        ),
+    ],
+)
+def test_tool_calls_written_as_text_are_recovered(
+    text: str, name: str, arguments: dict[str, Any]
+) -> None:
+    turn = parse_response({"message": {"content": text}})
+    assert [(c.name, c.arguments) for c in turn.tool_calls] == [(name, arguments)]
+    assert turn.extra["recovered_from_text"] is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I refunded the order. Done!",
+        'Sure: refund(order_id="1042", amount=10) is what I will do.',
+        '{"order": {"refunded": "10.00"}}',
+        "refund(1042, 10)",
+        "",
+    ],
+)
+def test_prose_is_not_mistaken_for_a_tool_call(text: str) -> None:
+    turn = parse_response({"message": {"content": text}})
+    assert turn.tool_calls == ()
+    assert "recovered_from_text" not in turn.extra
+
+
+def test_structured_calls_take_priority_over_text() -> None:
+    turn = parse_response(
+        {
+            "message": {
+                "content": 'finish(status="done", summary="x")',
+                "tool_calls": [{"function": {"name": "get_order", "arguments": {"order_id": "1"}}}],
+            }
+        }
+    )
+    assert [c.name for c in turn.tool_calls] == ["get_order"]
+    assert "recovered_from_text" not in turn.extra
+
+
+class Recovering:
+    """Writes its first tool call as text, then finishes with a structured call."""
+
+    name = "recovering"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(
+        self, messages: Sequence[Message], tools: Sequence[Mapping[str, Any]]
+    ) -> AssistantTurn:
+        self.calls += 1
+        if self.calls == 1:
+            return parse_response({"message": {"content": 'get_order(order_id="1042")'}})
+        return AssistantTurn("", (ToolCall("b", "finish", {"status": "done", "summary": "ok"}),))
+
+
+def test_the_loop_counts_recovered_calls() -> None:
+    result = _session(Recovering())
+    assert (result.claim, result.tool_calls, result.text_calls) == ("done", 1, 1)
+
+
+class TimesOut:
+    name = "slow-model"
+
+    def complete(
+        self, messages: Sequence[Message], tools: Sequence[Mapping[str, Any]]
+    ) -> AssistantTurn:
+        raise ModelTimeout("no answer within 600 seconds")
+
+
+def test_a_model_timeout_is_recorded_and_the_grid_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner, "_model_factory", lambda *args: lambda _session: TimesOut())
+    monkeypatch.setattr(OllamaModel, "describe", lambda self: {})
+    tasks = load_tasks()
+    specs = [
+        RunSpec(task, "F0", "S0", ModelSpec("ollama", "slow-model"), 1, 0)
+        for task in ("refund-single", "credit-single")
+    ]
+    rows = runner.run_grid(specs, tasks, tmp_path, progress=lambda _: None)
+    assert [row["outcome"] for row in rows] == ["error", "error"]
+    assert all("ModelTimeout" in row["error"] for row in rows)
 
 
 class Scripted:

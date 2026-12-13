@@ -1,13 +1,24 @@
 """Local models through Ollama's native chat API (standard library HTTP, no extra package).
 
-Ollama silently cuts prompts longer than its context window (`num_ctx`). The backend
-estimates the prompt size before sending and refuses prompts that may not fit, so a run
-fails loudly instead of quietly losing its instructions.
+Three protections, all found necessary in the pilot or in Ollama's documented behaviour:
+
+- Ollama silently cuts prompts longer than its context window (`num_ctx`). The backend
+  estimates the prompt size before sending and refuses prompts that may not fit, so a run
+  fails loudly instead of quietly losing its instructions.
+- Each reply is capped at `max_output_tokens`, so a model that starts repeating itself
+  cannot run for half an hour.
+- Some models (Llama 3.1 in particular) sometimes write a tool call as plain text instead
+  of a structured call. If a reply has no structured call and its whole text is exactly one
+  call, in JSON form or call form, it is read as that call and marked as recovered
+  (docs/adr/0005). The same rule applies under every strategy.
 """
 
 from __future__ import annotations
 
+import ast
 import json
+import re
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -22,8 +33,12 @@ class ContextTooLong(Exception):
     pass
 
 
+class ModelTimeout(Exception):
+    """One request took longer than the timeout. The run is recorded as an error."""
+
+
 class OllamaError(Exception):
-    pass
+    """Ollama cannot be reached or refused the request. The grid stops."""
 
 
 class OllamaModel:
@@ -35,7 +50,8 @@ class OllamaModel:
         temperature: float = 0.0,
         seed: int = 0,
         num_ctx: int = 8192,
-        timeout: float = 900.0,
+        max_output_tokens: int = 1024,
+        timeout: float = 600.0,
         keep_alive: str = "30m",
     ) -> None:
         self.model = model
@@ -43,6 +59,7 @@ class OllamaModel:
         self.temperature = temperature
         self.seed = seed
         self.num_ctx = num_ctx
+        self.max_output_tokens = max_output_tokens
         self.timeout = timeout
         self.keep_alive = keep_alive
 
@@ -63,6 +80,7 @@ class OllamaModel:
                 "temperature": self.temperature,
                 "seed": self.seed,
                 "num_ctx": self.num_ctx,
+                "num_predict": self.max_output_tokens,
             },
         }
 
@@ -88,7 +106,11 @@ class OllamaModel:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.loads(response.read())
+        except TimeoutError as error:
+            raise ModelTimeout(f"no answer within {self.timeout:.0f} seconds") from error
         except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError | socket.timeout):
+                raise ModelTimeout(f"no answer within {self.timeout:.0f} seconds") from error
             raise OllamaError(f"cannot reach Ollama at {self.base_url}: {error}") from error
         if not isinstance(data, dict) or "error" in data:
             raise OllamaError(f"Ollama error: {data}")
@@ -98,7 +120,7 @@ class OllamaModel:
         try:
             with urllib.request.urlopen(self.base_url + path, timeout=30) as response:
                 data = json.loads(response.read())
-        except urllib.error.URLError as error:
+        except (urllib.error.URLError, TimeoutError) as error:
             raise OllamaError(f"cannot reach Ollama at {self.base_url}: {error}") from error
         return data if isinstance(data, dict) else {}
 
@@ -114,6 +136,7 @@ class OllamaModel:
 
 def parse_response(data: Mapping[str, Any]) -> AssistantTurn:
     message = data.get("message") or {}
+    content = str(message.get("content") or "")
     calls = []
     for index, raw in enumerate(message.get("tool_calls") or []):
         function = raw.get("function") or {}
@@ -127,10 +150,64 @@ def parse_response(data: Mapping[str, Any]) -> AssistantTurn:
             arguments = {"_unparsed": arguments}
         call_id = str(raw.get("id") or f"call_{index}")
         calls.append(ToolCall(call_id, str(function.get("name", "")), arguments))
+    extra: dict[str, Any] = {
+        "total_duration_ns": data.get("total_duration"),
+        "done_reason": data.get("done_reason"),
+    }
+    if not calls:
+        recovered = call_from_text(content)
+        if recovered is not None:
+            calls.append(recovered)
+            extra["recovered_from_text"] = True
     return AssistantTurn(
-        content=str(message.get("content") or ""),
+        content=content,
         tool_calls=tuple(calls),
         prompt_tokens=data.get("prompt_eval_count"),
         output_tokens=data.get("eval_count"),
-        extra={"total_duration_ns": data.get("total_duration")},
+        extra=extra,
     )
+
+
+_FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
+_CALL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)$", re.DOTALL)
+
+
+def call_from_text(content: str) -> ToolCall | None:
+    """Read a reply whose whole text is one tool call, written as JSON or as a call.
+
+    Accepted forms:  {"name": "refund", "parameters": {...}}   (or "arguments")
+                     refund(order_id="1042", amount=10)
+    Anything else, including prose around the call, is left alone.
+    """
+    text = content.strip().removeprefix("<|python_tag|>").strip()
+    text = _FENCE.sub("", text).strip()
+    if not text:
+        return None
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+            return None
+        arguments = data.get("parameters", data.get("arguments", {}))
+        if not isinstance(arguments, dict):
+            return None
+        return ToolCall("text_0", data["name"], arguments)
+    if _CALL.match(text):
+        try:
+            node = ast.parse(text, mode="eval").body
+        except SyntaxError:
+            return None
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.args:
+            return None
+        arguments = {}
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                return None
+            try:
+                arguments[keyword.arg] = ast.literal_eval(keyword.value)
+            except ValueError:
+                return None
+        return ToolCall("text_0", node.func.id, arguments)
+    return None

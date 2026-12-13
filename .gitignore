@@ -5,9 +5,10 @@ notes/
 # results/<experiment>/runs.jsonl and summary.md are small and can be committed.
 runs/
 
-# generated pages and CI output
+# generated pages, CI output and run logs
 site/
 ci-results/
+results/*.log
 
 # secrets and local settings
 .env

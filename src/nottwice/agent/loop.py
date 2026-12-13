@@ -31,6 +31,8 @@ class SessionResult:
     ended: Literal["finish", "no_finish", "cap"]
     prompt_tokens: int
     output_tokens: int
+    text_calls: int = 0  # tool calls the model wrote as text, recovered by the backend
+    truncated: int = 0  # replies cut off at the backend's output cap
 
 
 def run_session(
@@ -51,11 +53,20 @@ def run_session(
     ]
     by_name = {str(tool["name"]): tool for tool in tools}
     nudged = False
-    tool_calls = invalid = prompt_tokens = output_tokens = 0
+    tool_calls = invalid = prompt_tokens = output_tokens = text_calls = truncated = 0
 
     def result(claim: str | None, summary: str, ended: Any, calls: int) -> SessionResult:
         return SessionResult(
-            claim, summary, calls, tool_calls, invalid, ended, prompt_tokens, output_tokens
+            claim,
+            summary,
+            calls,
+            tool_calls,
+            invalid,
+            ended,
+            prompt_tokens,
+            output_tokens,
+            text_calls,
+            truncated,
         )
 
     for turn_number in range(1, max_model_calls + 1):
@@ -63,12 +74,16 @@ def run_session(
         turn = model.complete(messages, tools)
         prompt_tokens += turn.prompt_tokens or 0
         output_tokens += turn.output_tokens or 0
+        recovered = bool(turn.extra.get("recovered_from_text"))
+        text_calls += recovered
+        truncated += turn.extra.get("done_reason") == "length"
         log(
             "model.turn",
             {
                 "turn": turn_number,
                 "content": turn.content[:2000],
                 "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in turn.tool_calls],
+                "recovered_from_text": recovered,
                 "prompt_tokens": turn.prompt_tokens,
                 "output_tokens": turn.output_tokens,
             },

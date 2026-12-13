@@ -301,7 +301,7 @@ We write our own loop instead of using an agent framework, because the loop is p
 - Tool arguments are checked against the tool's schema. Harmless slips (an ID sent as a number, an amount as `"$10.50"`) are fixed; real mistakes go back to the model as an error it can fix, and are counted.
 - Parallel tool calls are allowed; all their results go back to the model together.
 - Model backends share one interface, `complete(messages, tools) -> AssistantTurn`:
-  - `ollama.py`: Ollama's native chat API, through the standard library.
+  - `ollama.py`: Ollama's native chat API, through the standard library. If a reply has no structured tool call but its whole text is exactly one call (some models, Llama 3.1 in particular, write calls as text), it is read as that call, the same way under every strategy, and counted per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)).
   - `scripted.py`: fixed behaviours for testing without a model: `retry` (calls again after any unclear result, the classic duplicator) and `give_up` (stops at the first unclear result).
   - `cassette.py`: records every request and response, and replays a run exactly, for free.
 
@@ -410,6 +410,7 @@ All model runs use local models through Ollama. No paid API is used.
 - **Models:** `qwen2.5:7b`, `llama3.1:8b` and `llama3.2:3b`, already installed. The main model is chosen after the pilot (`experiments/pilot.toml`), by clean-task success and speed.
 - **Context length:** `num_ctx` is set explicitly (8192). Ollama cuts prompts longer than its context window without an error, so the backend estimates each prompt's size and refuses one that may not fit; the run is recorded as an error instead of silently losing its instructions.
 - **Sampling:** a fixed temperature and a seed per (seed, task, fault, repeat), the same for every strategy. The configs use temperature 0.5, so repeats differ as a real agent's would; the pilot can change it.
+- **Limits:** each reply is capped at 1,024 tokens, and a request with no answer within 10 minutes is recorded as an error for that run; the grid goes on. Runs record how many tool calls were read from text and how many replies hit the cap.
 - **Recording:** every response is recorded, because results can still differ slightly between machines and Ollama versions.
 - **Minimum ability:** a model that completes fewer than a set share of clean (F0) tasks, for example 60%, is reported but left out of the guard comparison.
 - **Larger models:** they are not run. The write-up quotes published results for large models (LIMBO, IdempotencyBench) as context, without claiming a like-for-like comparison.
@@ -432,6 +433,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D12 | TOML configs and a standard-library lab ([ADR 0002](adr/0002-toml-and-a-standard-library-lab.md)) | nothing to install to run the experiments | TOML is less familiar than YAML |
 | D13 | A static HTML inspector, not a Streamlit app ([ADR 0003](adr/0003-static-html-inspector.md)) | no server, no packages, hostable on GitHub Pages | hand-written JavaScript |
 | D14 | Escalated `Keyed` and `Natural` actions are retried on a later call ([ADR 0004](adr/0004-retry-escalated-keyed-actions.md)) | resending with the same key is always safe | an agent that keeps calling keeps the guard retrying |
+| D15 | Read tool calls written as text; cap reply length; time out per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)) | the pilot showed Llama 3.1 writing calls as text, and one endless reply stopping the grid | recovery is a harness choice; it is counted and applied the same to every strategy |
 
 ## 11. Known limits
 
