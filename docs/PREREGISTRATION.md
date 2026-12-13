@@ -1,6 +1,6 @@
 # Pre-registration
 
-**Status: DRAFT.** Finish it after the pilot and commit it **before** starting experiment A. The commit's date is the record that the plan came before the results. After that, change it only by adding a dated note at the end that says what changed and why.
+**Status: final, 13 December 2026.** Committed before experiment A started; the commit's date is the record that the plan came before the results. From now on it changes only by a dated note at the end that says what changed and why.
 
 ## Questions
 
@@ -26,9 +26,18 @@ Each is tested on the development tasks (experiments A to C) and checked again o
 
 ## Design
 
-- Experiments are the files in `experiments/` as committed with this document. Fill in after the pilot: the main model ______, the temperature ______.
+- Experiments are the files in `experiments/` as committed with this document. Main model: `qwen2.5:7b`. Temperature: 0.5 for every model. Context window 8192 tokens, replies capped at 1,024 tokens.
 - Strategies are compared on identical fault plans (the same seed, task, fault and repeat).
 - Repeats: 2 for experiments A and C, 3 for experiment B.
+
+## Pilot
+
+Three pilots on the five pilot tasks (`experiments/pilot.toml`) were used only to fix the harness and choose the main model; none of their runs is part of the analysis. They are kept in `results/pilot-v1`, `results/pilot-v2` and `results/pilot`.
+
+- Pilot 1 stopped after 25 runs: `llama3.1:8b` wrote tool calls as text, and one endless reply stopped the grid. Fixed in ADR 0005.
+- Pilot 2 (60 runs, three models) showed unrequested actions, a reminder message that made small models repeat actions, calls written after prose, and a receipt that did not discourage repeats. Fixed in ADR 0006.
+- Pilot 3 (20 runs, `qwen2.5:7b` only) after the fixes: 4 of 5 clean tasks done exactly once without a guard, 28 seconds per run. `qwen2.5:7b` was chosen as the main model: it was the fastest model that called tools reliably.
+- The two llama models have not yet been re-checked with the fixes. They will be, with the pilot tasks only, before experiment C; any change that check needs will be added here as a dated note.
 
 ## Analysis
 

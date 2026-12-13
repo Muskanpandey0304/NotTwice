@@ -8,7 +8,7 @@ runs/
 # generated pages, CI output and run logs
 site/
 ci-results/
-results/*.log
+results/**/*.log
 
 # secrets and local settings
 .env
