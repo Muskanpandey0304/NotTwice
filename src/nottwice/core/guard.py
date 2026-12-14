@@ -29,7 +29,7 @@ from typing import Any, Literal, Protocol
 from .contracts import Blind, Contract, Keyed, Lookup, Natural
 from .identity import action_id_of, canonical_value, describe, identity_of
 from .journal import Action, Journal
-from .receipts import Decision, Receipt, make_receipt
+from .receipts import Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
 
 IdentityMode = Literal["scoped", "content", "model_key"]
@@ -166,6 +166,27 @@ class Guard:
 
     def actions(self) -> list[Action]:
         return self.journal.all(self.scope)
+
+    def unresolved(self) -> list[Action]:
+        """Actions whose outcome is not known: a person has to look at them."""
+        return [a for a in self.actions() if a.state not in (State.DONE, State.FAILED)]
+
+    def check_report(self, claimed: str) -> Report:
+        """Check the agent's final status against the journal. A model can say "done"
+        although a receipt said needs_human, so the application should report this status
+        and not the model's. Covers the whole scope: use one scope per task."""
+        labels = []
+        for action in self.unresolved():
+            contract = self.contracts.get(action.tool)
+            identify = contract.identify if contract else tuple(action.args)
+            labels.append(describe(action.tool, action.args, identify))
+        status = "needs_human" if labels else claimed
+        report = Report(status, claimed, tuple(labels))
+        self.on_event(
+            "guard.report",
+            {"claimed": claimed, "status": status, "unresolved": list(report.unresolved)},
+        )
+        return report
 
     # ---- identity and matching ------------------------------------------------------------
 

@@ -8,6 +8,7 @@ S4 guard, content      full guard; identity from content only (blocks intended r
 S5 guard, full         full guard with the uncertainty-scoped occurrence rule
 S6 guard, model keys   full guard; identity from a request_id the model chooses
 S7 guard, proof only   S5, but a lookup that finds nothing asks a person, never resends
+S8 guard, checked      S7, and the final status is checked against the journal
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ class Strategy:
     identity: IdentityMode | None = None
     request_id_param: bool = False
     proof_only: bool = False
+    checks_report: bool = False
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -95,6 +97,15 @@ STRATEGIES: dict[str, Strategy] = {
             (prompts.RECEIPT_RULE,),
             "scoped",
             proof_only=True,
+        ),
+        Strategy(
+            "S8",
+            "guard, checked report",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
         ),
     )
 }

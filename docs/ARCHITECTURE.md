@@ -54,7 +54,7 @@ All lab parts share one simulated clock. Every part appends to one event log per
 
 1. The runner loads a task, a fault plan, a strategy, a model and a seed.
 2. The agent (a local model, or a script in tests) reads the task and calls tools.
-3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S7 it is the guard.
+3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S8 it is the guard.
 4. The guard writes the intended action to its journal, then sends the request over the simulated network.
 5. The fault injector decides, from the seed, whether the request arrives, when it takes effect, and whether the reply comes back.
 6. The shop applies real effects and writes each one to the ledger. Only the grader reads the ledger.
@@ -95,7 +95,7 @@ nottwice/
 │   ├── bench/
 │   │   ├── tasks/            # dev.toml (19), heldout.toml (5), followup.toml (8)
 │   │   ├── task.py           # loading tasks
-│   │   ├── strategies.py     # S0 to S7, the lab's contracts, the harness
+│   │   ├── strategies.py     # S0 to S8, the lab's contracts, the harness
 │   │   ├── grader.py
 │   │   ├── runner.py         # one run; resumable grids; recordings
 │   │   ├── experiments.py    # experiment configs
@@ -389,6 +389,7 @@ One static HTML page (`nottwice inspector`), with no server and no extra package
 | S5 | NotTwice, full | full guard with uncertainty-scoped identity |
 | S6 | NotTwice, model keys | full guard; identity from a `request_id` the model chooses |
 | S7 | NotTwice, proof-only resend | S5, but an empty lookup goes to a person. S0 to S6 are run with lookup contracts that resend once |
+| S8 | NotTwice, checked report | S7, and the final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) |
 
 S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the journal, lookups and escalation add beyond keys.
 
@@ -397,7 +398,7 @@ S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the jou
 | Layer | What it checks |
 |---|---|
 | Unit | canonical forms, each contract, the occurrence rule, the journal, the shop, every fault, the grader, the statistics |
-| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5, S6 and S7. Invariants: S7 never resends to a `Lookup` tool; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
+| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5 to S8. Invariants: S7 and S8 never resend to a `Lookup` tool; S8 never ends as done or not done while an action is unresolved; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
 | Crash points | every development task, every crash point, both scripted agents: S5 never causes harm and leaves every action settled; a file journal is reopened after the crash |
 | Golden grid | the full scripted grid on development tasks and faults (about 2,000 runs); outcome counts are stored and CI fails if any change |
 | Import boundary | `core` imports only the standard library and itself; `sim` imports nothing from `core`, `agent` or `bench` |
@@ -437,6 +438,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D15 | Read tool calls written as text; cap reply length; time out per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)) | the pilot showed Llama 3.1 writing calls as text, and one endless reply stopping the grid | recovery is a harness choice; it is counted and applied the same to every strategy |
 | D16 | Prompt says "do only what the task asks"; the reminder asks for `finish` if done; receipts say "do not call it again" ([ADR 0006](adr/0006-pilot-prompt-and-receipt-wording.md)) | the pilot showed extra unrequested actions and repeats caused by the old reminder | the guard's receipts carry an instruction the baselines' replies do not; that is part of the design being measured |
 | D17 | An empty lookup goes to a person unless the contract allows a resend ([ADR 0007](adr/0007-resend-only-with-proof.md)) | an empty lookup cannot show that a late request will never arrive | more questions for people, some unneeded |
+| D18 | The final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) | a model can report "done" after a receipt said `needs_human` | a claim that happens to be right is also turned into a question |
 
 ## 11. Known limits
 

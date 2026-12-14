@@ -9,7 +9,7 @@ from .contracts import Blind, Contract, Keyed, Lookup, Natural
 from .guard import Clock, Guard, IdentityMode, Reply, SystemClock, Transport
 from .identity import canonical_value, identity_of
 from .journal import Action, Journal
-from .receipts import Receipt
+from .receipts import Receipt, Report
 from .states import State
 
 __all__ = [
@@ -25,6 +25,7 @@ __all__ = [
     "Natural",
     "Receipt",
     "Reply",
+    "Report",
     "State",
     "SystemClock",
     "Transport",

@@ -10,6 +10,7 @@
 
     tools.recover()                                  # once at start-up
     receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
+    report = tools.report("done")                    # the agent's claim, checked
 
 A tool signals what happened through how it returns:
 - return a value (a dict is kept as is)  -> done
@@ -24,7 +25,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
-from nottwice.core import Clock, Contract, Guard, Journal, Receipt, Reply, SystemClock
+from nottwice.core import Clock, Contract, Guard, Journal, Receipt, Reply, Report, SystemClock
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -89,6 +90,11 @@ class GuardedTools:
     def recover(self) -> None:
         """Settle actions a previous process left unfinished. Call once at start-up."""
         self.guard.recover()
+
+    def report(self, claimed: str) -> Report:
+        """The agent's final status, checked against the journal. Show this status, and the
+        unresolved actions, instead of trusting the agent's own claim."""
+        return self.guard.check_report(claimed)
 
     def call(self, tool: str, args: Mapping[str, Any], turn: int | None = None) -> Receipt:
         """Call a guarded tool. Give the agent's turn number if you have one; calls in the

@@ -11,3 +11,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0005](0005-recover-text-tool-calls.md) | Read tool calls written as text, cap reply length, time out per run (D15) | accepted |
 | [0006](0006-pilot-prompt-and-receipt-wording.md) | Prompt, reminder and receipt wording from the pilot (D16) | accepted |
 | [0007](0007-resend-only-with-proof.md) | An empty lookup goes to a person unless the contract allows a resend (D17) | accepted |
+| [0008](0008-check-the-final-status.md) | Check the agent's final status against the journal (D18) | accepted |

@@ -102,6 +102,29 @@ def test_lookup_asks_a_person_by_default_when_nothing_is_found() -> None:
     assert server.sends("ticket") == 1
 
 
+@pytest.mark.parametrize("claimed", ["done", "not_done", "needs_human"])
+def test_the_report_says_needs_human_while_an_action_is_unresolved(claimed: str) -> None:
+    guard, server, _ = make_guard()
+    server.outcomes = ["ok", "lost_reply"]
+    guard.call("pay", PAY)
+    guard.call("sms", SMS, turn=1)
+    report = guard.check_report(claimed)
+    assert report.status == "needs_human"
+    assert report.corrected == (claimed != "needs_human")
+    assert report.unresolved == ("sms(customer=C1, template=delay)",)
+
+
+def test_the_report_keeps_the_claim_when_everything_is_settled() -> None:
+    guard, server, _ = make_guard()
+    server.outcomes = ["lost_reply"]
+    receipt = guard.call("sms", SMS)
+    guard.resolve_by_person(receipt.action_id, happened=True)
+    report = guard.check_report("done")
+    assert report.status == "done"
+    assert not report.corrected
+    assert report.unresolved == ()
+
+
 def test_lookup_resends_when_the_contract_allows_it() -> None:
     guard, server, _ = make_guard()
     server.outcomes = ["lost_request"]

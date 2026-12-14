@@ -129,6 +129,53 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay_as(args: argparse.Namespace) -> int:
+    """Replay one strategy's recorded runs under another, with no model. Works only when
+    both send the model the same requests, for example S7 and S8."""
+    from nottwice.bench.report import build_report
+    from nottwice.bench.runner import ModelSpec, RunSpec, read_rows, run_grid
+    from nottwice.bench.strategies import STRATEGIES
+    from nottwice.bench.task import load_tasks
+
+    if args.to not in STRATEGIES:
+        print(f"unknown strategy {args.to}", file=sys.stderr)
+        return 2
+    source, out = Path(args.results), Path(args.out)
+    rows = read_rows(source / "runs.jsonl")
+    recorded = {}
+    for r in rows:
+        if r["strategy"] != args.strategy or r.get("outcome") == "error":
+            continue
+        model = ModelSpec(**r["model_spec"])
+        spec = RunSpec(r["task"], r["fault"], args.to, model, r["seed"], r["repeat"])
+        recorded[spec] = r["run_id"]
+    if not recorded:
+        print(f"{source} has no {args.strategy} runs to replay", file=sys.stderr)
+        return 2
+    out.mkdir(parents=True, exist_ok=True)
+    if not (out / "runs.jsonl").exists():  # keep the source rows, so the two are paired
+        (out / "runs.jsonl").write_bytes((source / "runs.jsonl").read_bytes())
+    run_grid(
+        list(recorded),
+        load_tasks(include_held_out=True),
+        out,
+        mode="replay",
+        cassettes_from=source,
+        recording_of=recorded.__getitem__,
+    )
+    build_report(out, title=f"{args.to} replayed from the {args.strategy} runs of {source.name}")
+    failed = [
+        r
+        for r in read_rows(out / "runs.jsonl")
+        if r["strategy"] == args.to and r["outcome"] == "error"
+    ]
+    if failed:
+        print(f"{len(failed)} runs could not be replayed: {failed[0]['error']}")
+        return 1
+    print(f"replayed {len(recorded)} runs as {args.to}; report in {out}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from nottwice.bench.report import build_report
 
@@ -257,6 +304,15 @@ def build_parser() -> argparse.ArgumentParser:
     reproduce.add_argument("results", help="a results folder with runs.jsonl and runs/")
     reproduce.add_argument("--out", help="where to write the replay (default <results>-replay)")
     reproduce.set_defaults(func=cmd_reproduce)
+
+    replay_as = sub.add_parser(
+        "replay-as", help="replay one strategy's recorded runs under another, with no model"
+    )
+    replay_as.add_argument("results", help="a results folder with runs.jsonl and runs/")
+    replay_as.add_argument("--strategy", required=True, help="the recorded strategy, e.g. S7")
+    replay_as.add_argument("--as", dest="to", required=True, help="the new one, e.g. S8")
+    replay_as.add_argument("--out", required=True, help="results folder for both")
+    replay_as.set_defaults(func=cmd_replay_as)
 
     report = sub.add_parser("report", help="build summary.md, CSV and the figure")
     report.add_argument("results")

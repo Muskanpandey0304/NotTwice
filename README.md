@@ -46,9 +46,9 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What's inside
 
-- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. A crash in the middle is recovered from the journal.
+- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. A crash in the middle is recovered from the journal.
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 8 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 9 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
@@ -110,7 +110,7 @@ That failure led to one change, S7: when a lookup finds nothing, the guard asks 
 
 - Duplicates fell from 21 of 96 runs to none, and under F9 from 16 of 16 to none.
 - The price is more questions and less finished alone. 11 of the 26 questions were not needed: the request really had been lost. With the scripted agents, S7 can also hold back a wanted second ticket while it is still asking about the first; the model did not hit this.
-- All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done". The guard cannot control what the model says.
+- All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done" ([fixed below](#checking-the-final-status)).
 - The difference in safe rate is not significant (p = 0.51). These tasks cannot be compared with the tables above, and the faults leave out double delivery, which can still cause a duplicate.
 
 **On the first test's tasks.** S7 was then run on the 19 tasks, faults, repeats and seed of the 950-run test (190 runs), paired with the S5 runs recorded there.
@@ -121,6 +121,22 @@ That failure led to one change, S7: when a lookup finds nothing, the guard asks 
 | **S7 ask a person** | 88% | 6% | **0%** | 78% | 15% |
 
 The three duplicates went away. All 10 runs that stopped being safe were lost requests (F1), where S5's resend had worked and S7 asked instead; in one of them the model still reported "done". The difference in safe rate is not significant (p = 0.092). So S7 is the choice when a duplicate costs more than a question, and `on_not_found="resend"` is there for when it does not. [Full tables](results/main-s7/summary.md).
+
+### Checking the final status
+
+The harm left in S7 was the model's last sentence: "done", after a receipt had said `needs_human`. S8 is S7 plus one step: when the agent finishes, the guard checks the claim against its journal, and while any action is unresolved the status is `needs_human`. The step comes after the model's last word, so S8 was measured by replaying the recorded S7 runs: the same conversations and the same effects, with no new model calls.
+
+| Run | Strategy | Safe | Harm | Exactly once | Asked a person |
+|---|---|---|---|---|---|
+| Follow-up, 96 runs | S7 | 83% | 5% | 68% | 27% |
+| Follow-up, 96 runs | **S8** | 83% | **0%** | 61% | 39% |
+| First test, 190 runs | S7 | 88% | 6% | 78% | 15% |
+| First test, 190 runs | **S8** | 88% | 6% | 78% | 16% |
+
+- In the follow-up, 11 claims were corrected. 5 were false. In the other 6 the model said "done" and happened to be right, so S8 asks a person where S7 did not.
+- On the first test's tasks it corrected 2 claims. The harm that remains there is wrong actions the model chose to make, which this check cannot catch.
+
+Full tables: [follow-up](results/followup-s8/summary.md), [first test](results/main-s8/summary.md).
 
 ### What it costs
 
@@ -179,6 +195,9 @@ def refund(order_id, amount, idempotency_key): ...
 tools.recover()  # settle anything a crash left unfinished
 receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
 print(receipt.status)  # done, not_done or needs_human
+
+report = tools.report("done")  # what the agent claims when it finishes
+print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
 When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract.
@@ -209,7 +228,7 @@ uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command t
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
-- The model can report "done" when the receipt said `needs_human`. An application should read open actions from the guard's journal, not from the model's summary.
+- A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. Use one journal scope per task. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The shop is simulated, and the results come from one local 7B model.
 
 ## Prior work

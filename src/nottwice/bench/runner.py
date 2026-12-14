@@ -145,6 +145,7 @@ def execute_run(
 
     journal = Journal(journal_path) if journal_path else Journal()
     result: SessionResult | None = None
+    claim: str | None = None
     sessions = 0
     try:
         for index in range(MAX_SESSIONS):
@@ -187,6 +188,9 @@ def execute_run(
                     advance=clock.sleep,
                     max_model_calls=max_model_calls,
                 )
+                claim = result.claim
+                if strategy.checks_report and harness.guard is not None and claim is not None:
+                    claim = harness.guard.check_report(claim).status
                 break
             except CrashSignal as crash:
                 log("session.crashed", {"session": session, "point": crash.point})
@@ -202,7 +206,6 @@ def execute_run(
         for e in events
         if e["kind"] == "guard.decision" and e["decision"] in ("retry", "replay")
     }
-    claim = result.claim if result else None
     graded = grade(
         expected=task.expected_counts(),
         actual=ledger.counts(),
@@ -316,6 +319,7 @@ def run_grid(
     *,
     mode: Mode = "live",
     cassettes_from: Path | None = None,
+    recording_of: Callable[[RunSpec], str] | None = None,
     max_model_calls: int = 20,
     time_budget_seconds: float | None = None,
     progress: Callable[[str], None] = print,
@@ -323,7 +327,8 @@ def run_grid(
     """Run every spec not already in out_dir/runs.jsonl. Resumable: stop and start again.
 
     mode "live" calls the model and records its answers; mode "replay" reads the recorded
-    answers from cassettes_from (default out_dir) and calls no model.
+    answers from cassettes_from (default out_dir) and calls no model. recording_of names
+    the run whose recording a spec replays; by default its own.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     results = out_dir / "runs.jsonl"
@@ -340,7 +345,8 @@ def run_grid(
             break
         task = tasks[spec.task]
         run_dir = out_dir / "runs" / spec.run_id
-        source = (cassettes_from or out_dir) / "runs" / spec.run_id / "cassette.jsonl.gz"
+        recorded = recording_of(spec) if recording_of else spec.run_id
+        source = (cassettes_from or out_dir) / "runs" / recorded / "cassette.jsonl.gz"
         cassette = Cassette(source if mode == "replay" else run_dir / "cassette.jsonl.gz")
         if mode == "live":
             cassette.entries = []  # never extend a recording left by an unfinished attempt

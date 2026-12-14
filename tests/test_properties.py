@@ -8,6 +8,8 @@ Invariants:
 4. A Blind tool is sent once per occurrence, never resent.
 5. With proof-only resending (S7), a Lookup tool is never resent either, so only double
    delivery can duplicate it.
+6. With a checked report (S8), a run never ends as done or not_done while an action is
+   unresolved.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ def _unpreventable(row: dict[str, object], fault: str, target: str) -> bool:
     kind = LAB_CONTRACTS[target].kind
     if fault == "F5" and kind != "keyed":
         return True
-    if row["strategy"] == "S7":
+    if row["strategy"] in ("S7", "S8"):
         return False
     return bool(row["undecidable"]) and kind == "lookup"
 
@@ -43,7 +45,7 @@ def _unpreventable(row: dict[str, object], fault: str, target: str) -> bool:
     case=st.sampled_from(CASES),
     seed=st.integers(min_value=0, max_value=10_000),
     policy=st.sampled_from(["retry", "give_up"]),
-    strategy=st.sampled_from(["S5", "S6", "S7"]),
+    strategy=st.sampled_from(["S5", "S6", "S7", "S8"]),
 )
 def test_full_guard_invariants(
     case: tuple[str, str], seed: int, policy: str, strategy: str
@@ -64,7 +66,10 @@ def test_full_guard_invariants(
             last[event["action_id"]] = event["to"]
     assert all(state in {s.value for s in SETTLED} for state in last.values())
 
-    if strategy == "S7":
+    if strategy == "S8" and "escalated" in last.values():
+        assert row["claim"] not in ("done", "not_done"), row
+
+    if strategy in ("S7", "S8"):
         for tool in ("send_email", "create_ticket"):
             sent = sum(1 for e in output.events if e["kind"] == "net.request" and e["tool"] == tool)
             decisions = Counter(
