@@ -56,10 +56,14 @@ class GuardedTools:
         self,
         journal: str | Path = "nottwice.db",
         *,
-        scope: str = "default",
+        task: str | None = None,
         session: str | None = None,
         clock: Clock | None = None,
     ) -> None:
+        """`task` names the task the calls belong to. Give it when a task can be restarted:
+        the restarted task then does not repeat what it already did. Without it every run
+        stands on its own, and only an action whose result never reached the agent counts as
+        already asked for."""
         self.transport = FunctionTransport()
         self.contracts: dict[str, Contract] = {}
         self.guard = Guard(
@@ -67,7 +71,8 @@ class GuardedTools:
             transport=self.transport,
             contracts=self.contracts,
             clock=clock or SystemClock(),
-            scope=scope,
+            scope="default" if task is None else task,
+            scope_is_one_task=task is not None,
             session=session or uuid.uuid4().hex,
         )
         self._turn = 0

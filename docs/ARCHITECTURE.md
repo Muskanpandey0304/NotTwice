@@ -141,7 +141,8 @@ This is the central design problem. When a call arrives, the guard must decide w
 | This session was shown "done" | a new occurrence | the session knows it happened, so a second call is deliberate (or a model mistake, which we measure) |
 | Definitely failed (rejected as invalid) | a new attempt with a new key | nothing happened, so repeating is safe |
 | Made in the same model turn | a new occurrence | nothing has failed yet, so neither can be a retry |
-| Made by an earlier session, before a crash and restart | replayed in order: the new session's first matching call maps to occurrence 1, its second to occurrence 2, and so on | the restarted agent repeats the task from the start |
+| Made by an earlier session of the same named task, before a crash and restart | replayed in order: the new session's first matching call maps to occurrence 1, its second to occurrence 2, and so on | the restarted agent repeats the task from the start |
+| No task named, and an earlier run was shown "done" | a new occurrence | that request is finished, and nothing says this run is the same task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) |
 
 **When the rule guesses wrong.** Suppose the task needs two credits and the first one's outcome is still unknown. The model's second call is treated as a retry, and the receipt says: *"This repeats your earlier call. That action was carried out once; nothing new was done. If you want another one, call the tool again."* The next call is then a new occurrence. So a wrong guess costs one extra model turn instead of a duplicate or a blocked action, provided the model reads the receipt. Whether models do is one of the things we measure.
 
@@ -444,6 +445,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D19 | MCP tool hints only suggest contracts; a draft starts every write as `Blind` ([ADR 0009](adr/0009-hints-suggest-never-decide.md)) | the specification says hints are untrusted | a person has to loosen each tool |
 | D20 | A `Lookup` tool may carry a reference and an enforced expiry ([ADR 0010](adr/0010-resend-after-an-expiry.md)) | after the expiry an empty lookup is proof, so a lost request needs no person | needs the service's help, and lookups that are not stale |
 | D21 | An empty lookup counts only if it says it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) | a lagging lookup looks the same as "it never happened" | the service must report the time; the guard waits longer |
+| D22 | Finished actions are replayed only within a named task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) | one scope for every run turned a later, wanted action into a silent "done" | without a name, a restarted task can repeat what the agent was already told |
 
 ## 11. Known limits
 

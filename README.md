@@ -47,7 +47,7 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 ## What's inside
 
 - **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. If a service stores the guard's reference and refuses late requests, an empty lookup becomes proof and the guard resends. If the lookup also says how recent it is, an old answer is not trusted. A crash in the middle is recovered from the journal.
-- **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
+- **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two. Across runs, it depends on whether you [name the task](#across-runs).
 - **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 11 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
@@ -241,11 +241,22 @@ print(report.status, report.unresolved)  # needs_human while anything is open
 
 When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
 
-Or with any MCP server, with no change to the client or the server (`uv sync --extra mcp`):
+### Across runs
+
+The journal outlives your program, so the guard has to know whether a later run is the same task again or a new request that looks alike.
+
+- **Name the task** if it can be restarted, for example `GuardedTools("nottwice.db", task="ticket-123")`. A restart then does not repeat what the task already did.
+- **Without a name**, each run stands on its own. An action that an earlier run was told was done is carried out again when asked for. An action whose result never reached the agent, or is still unknown, is not.
+
+### In front of an MCP server
+
+With no change to the client or the server (`uv sync --extra mcp`):
 
 ```
 uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command that starts the MCP server>
 ```
+
+A proxy started for one task can name it with `--task`.
 
 To start a contracts file for a server you have not described yet:
 
@@ -276,7 +287,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
 - A lookup that lags behind writes can also lead to a duplicate, unless it reports how recent it is (`as_of_field`).
-- A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. Use one journal scope per task. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
+- A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
 - The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.
 - The shop is simulated, and the results come from one local 7B model.

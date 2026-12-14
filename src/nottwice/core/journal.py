@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS shown (
     at        REAL NOT NULL,
     PRIMARY KEY (session, action_id)
 );
+CREATE INDEX IF NOT EXISTS shown_by_action ON shown (action_id);
 CREATE TABLE IF NOT EXISTS calls (
     call_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     scope     TEXT NOT NULL,
@@ -268,6 +269,13 @@ class Journal:
             "SELECT status FROM shown WHERE session = ? AND action_id = ?", (session, action_id)
         ).fetchone()
         return None if row is None else str(row["status"])
+
+    def delivered_done(self, action_id: str) -> bool:
+        """True if any session was shown this action as done."""
+        row = self._conn.execute(
+            "SELECT 1 FROM shown WHERE action_id = ? AND status = 'done' LIMIT 1", (action_id,)
+        ).fetchone()
+        return row is not None
 
     def record_call(
         self,

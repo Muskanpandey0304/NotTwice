@@ -39,6 +39,7 @@ def make_guard(
     server: FakeServer | None = None,
     clock: FakeClock | None = None,
     on_not_found: Literal["ask", "resend"] = "resend",
+    one_task: bool = True,
 ) -> tuple[Guard, FakeServer, FakeClock]:
     clock = clock or FakeClock()
     server = server or FakeServer(clock)
@@ -50,6 +51,7 @@ def make_guard(
         scope="run1",
         session=session,
         identity_mode=mode,
+        scope_is_one_task=one_task,
     )
     return guard, server, clock
 
@@ -238,6 +240,44 @@ def test_a_new_session_replays_earlier_actions_in_order() -> None:
     assert [r.decision for r in replays] == ["replay", "replay", "new"]
     assert [r.occurrence for r in replays] == [1, 2, 3]
     assert len(server.effects) == 3
+
+
+def test_unrelated_runs_do_not_replay_what_an_earlier_run_was_told() -> None:
+    journal = Journal()
+    first, server, clock = make_guard(journal=journal, session="s0", one_task=False)
+    first.call("pay", PAY)
+    second, _, _ = make_guard(
+        journal=journal, session="s1", server=server, clock=clock, one_task=False
+    )
+    receipt = second.call("pay", PAY)
+    assert (receipt.decision, receipt.occurrence) == ("new", 2)
+    assert len(server.effects) == 2
+
+
+def test_an_unrelated_run_still_waits_for_an_outcome_nobody_knows() -> None:
+    journal = Journal()
+    first, server, clock = make_guard(journal=journal, session="s0", one_task=False)
+    server.outcomes = ["lost_reply"]
+    assert first.call("sms", SMS).status == "needs_human"
+    second, _, _ = make_guard(
+        journal=journal, session="s1", server=server, clock=clock, one_task=False
+    )
+    receipt = second.call("sms", SMS)
+    assert (receipt.decision, receipt.status) == ("replay", "needs_human")
+    assert server.sends("sms") == 1
+
+
+def test_a_within_run_retry_is_not_confused_by_another_runs_receipt() -> None:
+    journal = Journal()
+    first, server, clock = make_guard(journal=journal, session="s0", one_task=False)
+    receipt = first.call("pay", PAY)
+    first.receipt_lost(receipt)
+    second, _, _ = make_guard(
+        journal=journal, session="s1", server=server, clock=clock, one_task=False
+    )
+    assert second.call("pay", PAY).decision == "replay"  # nobody had been told, until now
+    assert first.call("pay", PAY, turn=1).decision == "retry"  # its own unanswered call
+    assert len(server.effects) == 1
 
 
 # ---- crashes and the journal -------------------------------------------------------------

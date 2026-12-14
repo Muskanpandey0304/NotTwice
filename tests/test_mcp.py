@@ -119,3 +119,27 @@ def test_a_client_that_gives_up_and_tries_again_refunds_once(tmp_path: Path) -> 
     assert receipt["status"] == "done"
     assert receipt["occurrence"] == 1  # the same action, not a second one
     assert log == "1042 10\n"
+
+
+async def _refund_once(command: list[str]) -> str:
+    """One refund through `command`, then what the shop says has been refunded."""
+    params = StdioServerParameters(command=command[0], args=command[1:])
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        await session.call_tool("refund", REFUND)
+        order = json.loads(_text(await session.call_tool("get_order", {"order_id": "1042"})))
+        return str(order["order"]["refunded"])
+
+
+@pytest.mark.parametrize(("task", "second_run"), [([], "10.00"), (["--task", "ticket-7"], "0.00")])
+def test_a_later_proxy_run_replays_only_the_same_task(
+    tmp_path: Path, task: list[str], second_run: str
+) -> None:
+    contracts = str(ROOT / "examples" / "shop_contracts.toml")
+    proxy = [
+        *(sys.executable, "-m", "nottwice.cli", "mcp-proxy", "--contracts", contracts),
+        *("--journal", str(tmp_path / "journal.db"), *task, "--", *SHOP),
+    ]
+    # Each run starts a new shop, so the figure is what that run really did.
+    assert anyio.run(_refund_once, proxy) == "10.00"
+    assert anyio.run(_refund_once, proxy) == second_run

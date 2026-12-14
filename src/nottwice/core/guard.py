@@ -14,8 +14,13 @@ For every call to a guarded tool the guard:
 The occurrence rule ("scoped" identity): a call is a retry of an earlier matching action
 only if this agent session has not yet been shown that action as done. A matching action
 that was shown as done means the new call is deliberate, so it becomes a new occurrence.
-Two matching calls in the same model turn are always two occurrences. Matching actions
-from an earlier session (before a crash and restart) are replayed in order.
+Two matching calls in the same model turn are always two occurrences.
+
+Actions from an earlier session depend on what the scope stands for. If it is one task
+(`scope_is_one_task`, the default), that session is the same task before a crash and
+restart, and its actions are replayed in order. If unrelated runs share the scope, only
+actions whose result never reached a caller are replayed: one that an earlier run was told
+was done is finished, and asking for it again is a new request.
 """
 
 from __future__ import annotations
@@ -80,6 +85,7 @@ class Guard:
         scope: str,
         session: str,
         identity_mode: IdentityMode = "scoped",
+        scope_is_one_task: bool = True,
         model_key_param: str = "request_id",
         on_event: EventHook = _ignore,
     ) -> None:
@@ -90,6 +96,7 @@ class Guard:
         self.scope = scope
         self.session = session
         self.identity_mode = identity_mode
+        self.scope_is_one_task = scope_is_one_task
         self.model_key_param = model_key_param
         self.on_event = on_event
         self._unkeyed_calls = 0
@@ -221,6 +228,12 @@ class Guard:
                 continue  # same model turn: never a retry
             if self.journal.shown_status(self.session, action.action_id) == "done":
                 continue  # this session knows it happened, so a new call is deliberate
+            if (
+                not self.scope_is_one_task
+                and action.session != self.session
+                and self.journal.delivered_done(action.action_id)
+            ):
+                continue  # an earlier, unrelated run knew it happened: this is a new request
             return action, self._kind(action)
         return None, "new"
 

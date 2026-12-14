@@ -135,12 +135,16 @@ def list_server_tools(command: Sequence[str]) -> list[Any]:
 
 
 def serve(
-    contracts_path: Path, command: Sequence[str], *, journal: Path, scope: str = "mcp"
+    contracts_path: Path, command: Sequence[str], *, journal: Path, task: str | None = None
 ) -> None:
-    anyio.run(_main, contracts_path, list(command), journal, scope)
+    """`task` names the task this proxy serves, so that a restart of it does not repeat what it
+    did. Without it, what an earlier run was told was done can be asked for again."""
+    anyio.run(_main, contracts_path, list(command), journal, task)
 
 
-async def _main(contracts_path: Path, command: list[str], journal_path: Path, scope: str) -> None:
+async def _main(
+    contracts_path: Path, command: list[str], journal_path: Path, task: str | None
+) -> None:
     contracts = load_contracts(contracts_path)
     upstream_params = StdioServerParameters(command=command[0], args=command[1:])
     async with (
@@ -153,7 +157,8 @@ async def _main(contracts_path: Path, command: list[str], journal_path: Path, sc
             transport=McpTransport(upstream),
             contracts=contracts,
             clock=SystemClock(),
-            scope=scope,
+            scope="mcp" if task is None else task,
+            scope_is_one_task=task is not None,
             session=uuid.uuid4().hex,
         )
         lock = threading.Lock()

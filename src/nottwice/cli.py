@@ -296,7 +296,7 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     if not command:
         print("give the command that starts the MCP server after --", file=sys.stderr)
         return 2
-    serve(Path(args.contracts), command, journal=Path(args.journal))
+    serve(Path(args.contracts), command, journal=Path(args.journal), task=args.task)
     return 0
 
 
@@ -391,6 +391,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     suggest.set_defaults(func=cmd_suggest_contracts)
     proxy.add_argument("--journal", default="nottwice.db")
+    proxy.add_argument(
+        "--task",
+        help="the one task this proxy serves: a restart then does not repeat what it already did",
+    )
     proxy.add_argument(
         "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
     )
