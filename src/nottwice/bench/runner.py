@@ -21,7 +21,13 @@ from typing import Any, Literal
 from nottwice.agent import prompts
 from nottwice.agent.llm.base import ChatModel
 from nottwice.agent.llm.cassette import Cassette, MissingRecording, RecordingModel
-from nottwice.agent.llm.ollama import ContextTooLong, ModelTimeout, OllamaError, OllamaModel
+from nottwice.agent.llm.ollama import (
+    ContextTooLong,
+    ModelAborted,
+    ModelTimeout,
+    OllamaError,
+    OllamaModel,
+)
 from nottwice.agent.llm.scripted import POLICIES, Policy, ScriptedModel
 from nottwice.agent.loop import SessionResult, run_session
 from nottwice.core import Journal
@@ -356,7 +362,7 @@ def run_grid(
             )
         except OllamaError as error:
             raise GridStopped(str(error)) from error
-        except (ContextTooLong, ModelTimeout, MissingRecording) as error:
+        except (ContextTooLong, ModelTimeout, ModelAborted, MissingRecording) as error:
             row = {**_spec_dict(spec), "run_id": spec.run_id, "outcome": "error", "flags": []}
             output = RunOutput({**row, "error": f"{type(error).__name__}: {error}"})
         output.row["model_info"] = model_info.get(spec.model.label, {})

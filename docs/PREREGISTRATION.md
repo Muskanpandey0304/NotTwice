@@ -51,6 +51,10 @@ Three pilots on the five pilot tasks (`experiments/pilot.toml`) were used only t
 - Runs that end in an error (for example a prompt longer than the context window) are counted and reported, and left out of the rates.
 - No run is dropped or re-run because of its outcome. If a run is re-run for a technical reason, all strategies in its pair are re-run.
 
+## Deviations
+
+- **2026-12-13, experiment A, run 519 of 950.** On one run the model kept repeating itself and Ollama aborted the reply with HTTP 500 ("token repeat limit reached"). The runner treated every HTTP error as Ollama being unreachable, so the grid stopped. Because the seed is fixed, the same run failed again on resume. The Ollama client now raises `ModelAborted` for this error, and the run is recorded as an error under the exclusion rule above; other HTTP errors still stop the grid and now show Ollama's message. The change affects no earlier run: none of the 518 runs before it had hit this error. In experiment A, 1 of 950 runs (S3, `credit-single`, F3) ended this way.
+
 ## Held-out material
 
 The 5 tasks in `src/nottwice/bench/tasks/heldout.toml` and fault F9 are not used for any tuning. They run once, in `experiments/final.toml`, after experiments A to C, and are reported separately. The development tests and the golden scripted grid leave them out.

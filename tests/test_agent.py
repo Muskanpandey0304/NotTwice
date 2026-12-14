@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import io
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
+from email.message import Message as Headers
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +14,13 @@ import pytest
 
 from nottwice.agent.llm.base import AssistantTurn, Message, ToolCall
 from nottwice.agent.llm.cassette import Cassette, RecordingModel
-from nottwice.agent.llm.ollama import ModelTimeout, OllamaModel, parse_response
+from nottwice.agent.llm.ollama import (
+    ModelAborted,
+    ModelTimeout,
+    OllamaError,
+    OllamaModel,
+    parse_response,
+)
 from nottwice.agent.loop import run_session
 from nottwice.agent.schema import coerce_and_check
 from nottwice.bench import runner
@@ -206,28 +216,70 @@ def test_the_loop_counts_recovered_calls() -> None:
     assert (result.claim, result.tool_calls, result.text_calls) == ("done", 1, 1)
 
 
-class TimesOut:
-    name = "slow-model"
+class Fails:
+    name = "failing-model"
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
 
     def complete(
         self, messages: Sequence[Message], tools: Sequence[Mapping[str, Any]]
     ) -> AssistantTurn:
-        raise ModelTimeout("no answer within 600 seconds")
+        raise self.error
 
 
-def test_a_model_timeout_is_recorded_and_the_grid_goes_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelTimeout("no answer within 600 seconds"),
+        ModelAborted("prediction aborted, token repeat limit reached"),
+    ],
+)
+def test_a_failed_model_reply_is_recorded_and_the_grid_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    monkeypatch.setattr(runner, "_model_factory", lambda *args: lambda _session: TimesOut())
+    monkeypatch.setattr(runner, "_model_factory", lambda *args: lambda _session: Fails(error))
     monkeypatch.setattr(OllamaModel, "describe", lambda self: {})
     tasks = load_tasks()
     specs = [
-        RunSpec(task, "F0", "S0", ModelSpec("ollama", "slow-model"), 1, 0)
+        RunSpec(task, "F0", "S0", ModelSpec("ollama", "failing-model"), 1, 0)
         for task in ("refund-single", "credit-single")
     ]
     rows = runner.run_grid(specs, tasks, tmp_path, progress=lambda _: None)
     assert [row["outcome"] for row in rows] == ["error", "error"]
-    assert all("ModelTimeout" in row["error"] for row in rows)
+    assert all(type(error).__name__ in row["error"] for row in rows)
+
+
+def _http_500(body: str) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "http://localhost:11434/api/chat",
+        500,
+        "Internal Server Error",
+        Headers(),
+        io.BytesIO(body.encode()),
+    )
+
+
+def test_ollama_aborting_a_repeating_reply_is_a_model_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def urlopen(*args: Any, **kwargs: Any) -> Any:
+        raise _http_500('{"error":"prediction aborted, token repeat limit reached"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(ModelAborted, match="token repeat limit"):
+        OllamaModel("qwen2.5:7b").complete([{"role": "user", "content": "hi"}], [])
+
+
+def test_other_ollama_http_errors_stop_the_grid_and_say_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def urlopen(*args: Any, **kwargs: Any) -> Any:
+        raise _http_500('{"error":"model requires more system memory"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(OllamaError, match="more system memory"):
+        OllamaModel("qwen2.5:7b").complete([{"role": "user", "content": "hi"}], [])
 
 
 class Scripted:

@@ -6,7 +6,9 @@ Three protections, all found necessary in the pilot or in Ollama's documented be
   estimates the prompt size before sending and refuses prompts that may not fit, so a run
   fails loudly instead of quietly losing its instructions.
 - Each reply is capped at `max_output_tokens`, so a model that starts repeating itself
-  cannot run for half an hour.
+  cannot run for half an hour. Ollama may also abort such a reply itself ("token repeat
+  limit reached", HTTP 500). That is the model failing on this run, not Ollama being
+  down, so it is raised as `ModelAborted` and the run is recorded as an error.
 - Some models (Llama 3.1 in particular) sometimes write a tool call as plain text instead
   of a structured call. If a reply has no structured call and its whole text is exactly one
   call, in JSON form or call form, it is read as that call and marked as recovered
@@ -37,8 +39,16 @@ class ModelTimeout(Exception):
     """One request took longer than the timeout. The run is recorded as an error."""
 
 
+class ModelAborted(Exception):
+    """Ollama stopped the reply because the model kept repeating itself. The run is
+    recorded as an error."""
+
+
 class OllamaError(Exception):
     """Ollama cannot be reached or refused the request. The grid stops."""
+
+
+ABORT_MARKERS = ("token repeat limit",)
 
 
 class OllamaModel:
@@ -108,6 +118,11 @@ class OllamaModel:
                 data = json.loads(response.read())
         except TimeoutError as error:
             raise ModelTimeout(f"no answer within {self.timeout:.0f} seconds") from error
+        except urllib.error.HTTPError as error:
+            detail = _error_detail(error)
+            if any(marker in detail for marker in ABORT_MARKERS):
+                raise ModelAborted(detail) from error
+            raise OllamaError(f"Ollama error (HTTP {error.code}): {detail}") from error
         except urllib.error.URLError as error:
             if isinstance(error.reason, TimeoutError | socket.timeout):
                 raise ModelTimeout(f"no answer within {self.timeout:.0f} seconds") from error
@@ -132,6 +147,20 @@ class OllamaModel:
             if entry.get("name") == self.model or entry.get("model") == self.model:
                 digest = entry.get("digest", "unknown")
         return {"ollama_version": version, "model_digest": digest}
+
+
+def _error_detail(error: urllib.error.HTTPError) -> str:
+    """The `error` field of Ollama's JSON error body, or the raw body."""
+    try:
+        body = error.read().decode(errors="replace")
+    except OSError:
+        return str(error)
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return body.strip() or str(error)
+    detail = data.get("error") if isinstance(data, dict) else None
+    return detail if isinstance(detail, str) else body.strip()
 
 
 def parse_response(data: Mapping[str, Any]) -> AssistantTurn:
