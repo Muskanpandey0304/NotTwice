@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
 import json
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +303,72 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _allow_any_text() -> None:
+    """A redirected Windows stream cannot encode every character. Write those as escapes
+    instead of stopping half way through."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
+def cmd_unresolved(args: argparse.Namespace) -> int:
+    """List what a person has to look at, in every task of a journal."""
+    from nottwice.core import Journal, State
+    from nottwice.core.identity import describe
+
+    if not Path(args.journal).is_file():
+        print(f"no journal at {args.journal}", file=sys.stderr)
+        return 2
+    _allow_any_text()
+    journal = Journal(args.journal)
+    actions = journal.open_actions()
+    journal.close()
+    waiting = [a for a in actions if a.state == State.ESCALATED]
+    print(f"waiting for a person: {len(waiting)}")
+    for action in waiting:
+        since = datetime.fromtimestamp(action.updated_at).strftime("%Y-%m-%d %H:%M")
+        task = "" if action.scope in ("default", "mcp") else f", task {action.scope}"
+        print(f"\n{action.action_id}  {describe(action.tool, action.args, action.args)}")
+        print(f"    since {since}{task}")
+        print(f"    why: {action.detail}")
+    if waiting:
+        where = "" if args.journal == "nottwice.db" else f' --journal "{args.journal}"'
+        print("\nCheck what really happened, then record it with one of:")
+        print(f"    nottwice resolve <id> --done{where}")
+        print(f"    nottwice resolve <id> --not-done{where}")
+    if unfinished := len(actions) - len(waiting):
+        print(
+            f"\nunfinished: {unfinished}. A running program is still settling them, or a "
+            "stopped one will when it starts again."
+        )
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    """Record a person's answer for one action that waits for it."""
+    from nottwice.core import Journal
+    from nottwice.core.identity import describe
+    from nottwice.core.states import InvalidTransition
+
+    if not Path(args.journal).is_file():
+        print(f"no journal at {args.journal}", file=sys.stderr)
+        return 2
+    _allow_any_text()
+    journal = Journal(args.journal)
+    try:
+        action = journal.resolve_by_person(args.action_id, args.done, now=time.time())
+    except KeyError:
+        print(f"no action {args.action_id} in {args.journal}", file=sys.stderr)
+        return 2
+    except InvalidTransition as error:
+        print(error, file=sys.stderr)
+        return 2
+    finally:
+        journal.close()
+    what = "happened" if args.done else "did not happen"
+    print(f"recorded: {describe(action.tool, action.args, action.args)} {what}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nottwice", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -368,6 +437,18 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--strategy", default="S5")
     check.add_argument("--num-ctx", type=int, default=8192)
     check.set_defaults(func=cmd_check_ollama)
+
+    unresolved = sub.add_parser("unresolved", help="list the actions that wait for a person")
+    unresolved.add_argument("--journal", default="nottwice.db")
+    unresolved.set_defaults(func=cmd_unresolved)
+
+    resolve = sub.add_parser("resolve", help="record what a person found out about an action")
+    resolve.add_argument("action_id", help="as listed by `nottwice unresolved`")
+    answer = resolve.add_mutually_exclusive_group(required=True)
+    answer.add_argument("--done", action="store_true", help="it happened")
+    answer.add_argument("--not-done", dest="done", action="store_false", help="it did not")
+    resolve.add_argument("--journal", default="nottwice.db")
+    resolve.set_defaults(func=cmd_resolve)
 
     shop = sub.add_parser("mcp-shop", help="serve one task's shop as an MCP server (needs [mcp])")
     shop.add_argument("--task", default="refund-then-email")

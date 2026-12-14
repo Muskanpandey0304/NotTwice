@@ -197,6 +197,8 @@ A crash before step 1 leaves no record and nothing was sent, so the restarted ag
 
 **Recovery.** On start, every `SENDING`, `CHECKING` or `UNKNOWN` action is settled by its contract *before* the agent may act again (`Guard.recover()`).
 
+**A person's answer.** `nottwice unresolved` lists what waits for one, and `nottwice resolve` or `GuardedTools.resolve` records it. Only an `ESCALATED` action can be resolved: a running program may be working on any other.
+
 ### 5.4 Receipts
 
 What the model sees after each guarded call: short, structured, and plain enough for a 3-billion-parameter model.

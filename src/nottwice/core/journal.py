@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .states import UNFINISHED, State, check_transition
+from .states import UNFINISHED, InvalidTransition, State, check_transition
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -253,6 +253,33 @@ class Journal:
             values.append(action_id)
             conn.execute(f"UPDATE actions SET {', '.join(sets)} WHERE action_id = ?", values)
         return self.get(action_id)
+
+    def resolve_by_person(self, action_id: str, happened: bool, *, now: float) -> Action:
+        """Record a person's answer for an action that waits for one. Only for that: a
+        program may be working on any other."""
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT state FROM actions WHERE action_id = ?", (action_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(action_id)
+            if State(row["state"]) != State.ESCALATED:
+                raise InvalidTransition(f"the action is {row['state']}, not waiting for a person")
+            new = State.DONE if happened else State.FAILED
+            conn.execute(
+                "UPDATE actions SET state = ?, detail = ?, updated_at = ? WHERE action_id = ?",
+                (new.value, "confirmed by a person", now, action_id),
+            )
+        return self.get(action_id)
+
+    def open_actions(self) -> list[Action]:
+        """Every action whose outcome is not known, in any scope, oldest first."""
+        rows = self._rows(
+            "SELECT * FROM actions WHERE state NOT IN (?, ?) ORDER BY created_at, occurrence",
+            State.DONE.value,
+            State.FAILED.value,
+        )
+        return [_row_to_action(row) for row in rows]
 
     # ---- what each session has been shown ------------------------------------------------
 

@@ -181,9 +181,18 @@ class Guard:
 
     def resolve_by_person(self, action_id: str, happened: bool) -> Action:
         """Record a person's answer for an escalated action."""
-        action = self.journal.get(action_id)
-        new = State.DONE if happened else State.FAILED
-        return self._move(action, new, detail="confirmed by a person")
+        action = self.journal.resolve_by_person(action_id, happened, now=self.clock.now())
+        self.on_event(
+            "guard.state",
+            {
+                "action_id": action_id,
+                "from": State.ESCALATED.value,
+                "to": action.state.value,
+                "detail": action.detail,
+                "attempt": action.attempts,
+            },
+        )
+        return action
 
     def actions(self) -> list[Action]:
         return self.journal.all(self.scope)

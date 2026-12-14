@@ -36,7 +36,17 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
-from nottwice.core import Clock, Contract, Guard, Journal, Receipt, Reply, Report, SystemClock
+from nottwice.core import (
+    Action,
+    Clock,
+    Contract,
+    Guard,
+    Journal,
+    Receipt,
+    Reply,
+    Report,
+    SystemClock,
+)
 from nottwice.core.contracts import with_numbers
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -178,6 +188,16 @@ class GuardedTools:
     async def arecover(self) -> None:
         """`recover`, for code that runs in an event loop."""
         await self._in_worker(self.guard.recover)
+
+    def unresolved(self) -> list[Action]:
+        """The actions of this task whose outcome nobody knows."""
+        return self.guard.unresolved()
+
+    def resolve(self, action_id: str, happened: bool) -> None:
+        """Record what a person found out about an action that waited for one. `action_id`
+        is the receipt's, or one listed by `unresolved` or `nottwice unresolved`."""
+        with self._lock:
+            self.guard.resolve_by_person(action_id, happened)
 
     def report(self, claimed: str) -> Report:
         """The agent's final status, checked against the journal. Show this status, and the

@@ -249,6 +249,17 @@ When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `nee
 
 A lookup should answer with a list under `items`, each with the identifying fields and a `created_at` time. Describe other shapes in the contract, for example `items_field="data.tickets"`, `time_field="createdAt"` or `item_fields={"customer_id": "owner.id"}`. Times may be seconds or milliseconds since 1970, or ISO 8601 text with a time zone. A reply the guard cannot read is never taken as "not found": a person decides.
 
+### When it needs a person
+
+A `needs_human` action stays open until someone says what really happened:
+
+```
+uv run nottwice unresolved --journal nottwice.db
+uv run nottwice resolve <id> --done        # or --not-done
+```
+
+From your code: `tools.unresolved()` and `tools.resolve(receipt.action_id, happened=True)`. After "done", the agent is told it was done and nothing is sent. After "not done", its next call sends it. Both commands work for the MCP proxy's journal too.
+
 ### Across runs
 
 The journal outlives your program, so the guard has to know whether a later run is the same task again or a new request that looks alike.
