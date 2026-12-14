@@ -54,8 +54,8 @@ def _select_tasks(selector: Any, held_out: bool) -> tuple[str, ...]:
     tasks = load_tasks(include_held_out=True)
     if selector == "dev":
         return tuple(t.id for t in tasks.values() if not t.held_out)
-    if selector == "heldout":
-        return tuple(t.id for t in tasks.values() if t.held_out)
+    if selector in ("heldout", "followup"):
+        return tuple(t.id for t in tasks.values() if t.split == selector)
     if selector == "all":
         return tuple(t.id for t in tasks.values() if held_out or not t.held_out)
     if isinstance(selector, dict) and "tags" in selector:

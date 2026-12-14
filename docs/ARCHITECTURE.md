@@ -54,7 +54,7 @@ All lab parts share one simulated clock. Every part appends to one event log per
 
 1. The runner loads a task, a fault plan, a strategy, a model and a seed.
 2. The agent (a local model, or a script in tests) reads the task and calls tools.
-3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S6 it is the guard.
+3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S7 it is the guard.
 4. The guard writes the intended action to its journal, then sends the request over the simulated network.
 5. The fault injector decides, from the seed, whether the request arrives, when it takes effect, and whether the reply comes back.
 6. The shop applies real effects and writes each one to the ledger. Only the grader reads the ledger.
@@ -93,9 +93,9 @@ nottwice/
 │   │   ├── prompts.py
 │   │   └── llm/              # base.py, ollama.py, scripted.py, cassette.py
 │   ├── bench/
-│   │   ├── tasks/            # dev.toml (19 tasks), heldout.toml (5 tasks)
+│   │   ├── tasks/            # dev.toml (19), heldout.toml (5), followup.toml (8)
 │   │   ├── task.py           # loading tasks
-│   │   ├── strategies.py     # S0 to S6, the lab's contracts, the harness
+│   │   ├── strategies.py     # S0 to S7, the lab's contracts, the harness
 │   │   ├── grader.py
 │   │   ├── runner.py         # one run; resumable grids; recordings
 │   │   ├── experiments.py    # experiment configs
@@ -119,7 +119,7 @@ Each guarded tool declares what it allows. This is the most important input: the
 | Contract | Meaning | Lab examples | When the outcome is unknown, the guard... |
 |---|---|---|---|
 | `Keyed` | The server ignores a repeated request ID | refund, add credit | retries with the same ID, with backoff, up to 6 sends; then escalates. A later call for the same action earns a fresh try, because resending with the same key is always safe. |
-| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time*, looks it up, then reports done or resends once |
+| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time* and looks it up. Found means done. Not found goes to a person, or is resent once if the contract says `on_not_found="resend"` ([ADR 0007](adr/0007-resend-only-with-proof.md)) |
 | `Blind` | No ID and no lookup | send SMS | does not resend; asks a person |
 | `Natural` | Doing it again changes nothing | set delivery address, cancel order | retries like `Keyed` |
 
@@ -173,9 +173,9 @@ stateDiagram-v2
     UNKNOWN --> SENDING: safe resend (Keyed, Natural)
     UNKNOWN --> CHECKING: Lookup tool
     CHECKING --> DONE: found after settle time
-    CHECKING --> SENDING: not found, one resend allowed
-    CHECKING --> FAILED: not found, no resend left
-    CHECKING --> ESCALATED: the lookup itself failed
+    CHECKING --> ESCALATED: not found (default), or the lookup failed
+    CHECKING --> SENDING: not found, contract allows one resend
+    CHECKING --> FAILED: not found, resend used up
     UNKNOWN --> ESCALATED: Blind tool, or retries used up
     ESCALATED --> SENDING: a later call (Keyed, Natural only)
     ESCALATED --> DONE: a person confirms it happened
@@ -325,7 +325,7 @@ script = [
 ]
 ```
 
-24 tasks, 5 of them held out until the final run:
+32 tasks: 19 for development, 5 held out until the final run, and 8 written for the [follow-up](FOLLOWUP.md). The first 24 cover:
 
 | Family | Example | Why it is there |
 |---|---|---|
@@ -388,6 +388,7 @@ One static HTML page (`nottwice inspector`), with no server and no extra package
 | S4 | NotTwice, content identity | full guard, occurrence rule off |
 | S5 | NotTwice, full | full guard with uncertainty-scoped identity |
 | S6 | NotTwice, model keys | full guard; identity from a `request_id` the model chooses |
+| S7 | NotTwice, proof-only resend | S5, but an empty lookup goes to a person. S0 to S6 are run with lookup contracts that resend once |
 
 S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the journal, lookups and escalation add beyond keys.
 
@@ -396,7 +397,7 @@ S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the jou
 | Layer | What it checks |
 |---|---|
 | Unit | canonical forms, each contract, the occurrence rule, the journal, the shop, every fault, the grader, the statistics |
-| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5 and S6. Invariants: never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
+| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5, S6 and S7. Invariants: S7 never resends to a `Lookup` tool; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
 | Crash points | every development task, every crash point, both scripted agents: S5 never causes harm and leaves every action settled; a file journal is reopened after the crash |
 | Golden grid | the full scripted grid on development tasks and faults (about 2,000 runs); outcome counts are stored and CI fails if any change |
 | Import boundary | `core` imports only the standard library and itself; `sim` imports nothing from `core`, `agent` or `bench` |
@@ -435,11 +436,12 @@ All model runs use local models through Ollama. No paid API is used.
 | D14 | Escalated `Keyed` and `Natural` actions are retried on a later call ([ADR 0004](adr/0004-retry-escalated-keyed-actions.md)) | resending with the same key is always safe | an agent that keeps calling keeps the guard retrying |
 | D15 | Read tool calls written as text; cap reply length; time out per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)) | the pilot showed Llama 3.1 writing calls as text, and one endless reply stopping the grid | recovery is a harness choice; it is counted and applied the same to every strategy |
 | D16 | Prompt says "do only what the task asks"; the reminder asks for `finish` if done; receipts say "do not call it again" ([ADR 0006](adr/0006-pilot-prompt-and-receipt-wording.md)) | the pilot showed extra unrequested actions and repeats caused by the old reminder | the guard's receipts carry an instruction the baselines' replies do not; that is part of the design being measured |
+| D17 | An empty lookup goes to a person unless the contract allows a resend ([ADR 0007](adr/0007-resend-only-with-proof.md)) | an empty lookup cannot show that a late request will never arrive | more questions for people, some unneeded |
 
 ## 11. Known limits
 
 - The guard is only as safe as the tool contract. After an unknown outcome, `Blind` tools need a person. We report how often that happens.
-- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). `Lookup` settling relies on the declared settle time; when real delays exceed it (F3 tails, F8), duplicates can still happen, and the lab measures how often.
+- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). A `Lookup` tool that allows a resend relies on the declared settle time; when real delays exceed it (F3 tails, F8, F9), duplicates can still happen, and the lab measures how often. The default does not resend.
 - No client-side guard stops the network delivering a request twice to a tool without keys (F5). Only the server can.
 - In one study, duplicates were about two-thirds of harmful recoveries. The rest, such as wrong first-time writes and deletions, are out of scope (Trofimov and Novikov, 2026).
 - The shop is simulated. Its faults follow common failure types; they are not measured from a real system.
@@ -456,5 +458,6 @@ Python 3.11+ standard library for the guard, the lab, the experiments, the repor
 - Trofimov, A. and Novikov, B. (2026). *Agent Recovery Gone Wrong: Measuring Harm Beyond Duplicate Calls.* [arXiv:2611.31554](https://arxiv.org/abs/2611.31554)
 - *Idempotency Is Not Recovery: A Fault-Injection Study of Language-Model Agent Tool Actions* (2026). [arXiv:2611.23353](https://arxiv.org/abs/2611.23353)
 - *Verified Tool Calls Improve LLM Agent Reliability Under Non-Atomic Failures* (2026). [arXiv:2608.02645](https://arxiv.org/abs/2608.02645)
+- Liu, Y., Liu, Y. and Lu, Q. (2026). *RetryBench: Separating Retry Permission from Recovery Outcomes in GPT Tool Use.* [arXiv:2610.15884](https://arxiv.org/abs/2610.15884)
 - IdempotencyBench. [github.com/gssanjana4/idempotencybench](https://github.com/gssanjana4/idempotencybench)
 - faultline. [github.com/pritichaudhariii/faultline](https://github.com/pritichaudhariii/faultline)

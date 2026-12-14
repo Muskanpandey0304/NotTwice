@@ -7,7 +7,8 @@ For every call to a guarded tool the guard:
    rule, below).
 3. For a new action, commits it to the journal as SENDING, then sends it.
 4. If the outcome is unknown, settles it as the contract allows: retry with the same key,
-   wait and look it up, or escalate to a person.
+   wait and look it up, or escalate to a person. It never resends after a lookup that
+   found nothing unless the contract says that is safe.
 5. Returns a receipt saying done, not_done or needs_human.
 
 The occurrence rule ("scoped" identity): a call is a retry of an earlier matching action
@@ -291,6 +292,12 @@ class Guard:
                     return self._move(action, State.ESCALATED, detail="lookup failed")
                 if found == "found":
                     action = self._move(action, State.DONE, result=item, detail="found by lookup")
+                elif contract.on_not_found == "ask":
+                    return self._move(
+                        action,
+                        State.ESCALATED,
+                        detail="not found, but the request may still arrive",
+                    )
                 elif action.attempts < contract.max_attempts:
                     action = self._resend(action, contract)
                 else:

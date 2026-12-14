@@ -8,11 +8,18 @@
 
 A Lookup tool without a known settle time must be declared Blind: checking alone cannot
 give exactly-once behaviour without a bound on how long a request can stay in flight.
+
+Finding nothing does not show the request will never arrive. So the guard resends only
+with proof: a Keyed server ignores the second copy, and for a Lookup tool the default is
+`on_not_found="ask"`, which gives the decision to a person. Set "resend" only when the
+service guarantees that a request older than `settle_seconds` can no longer run, or when a
+duplicate is cheaper than asking.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -34,12 +41,15 @@ class Lookup:
     time_field: str = "created_at"
     clock_skew_seconds: float = 0.0
     max_attempts: int = 2
+    on_not_found: Literal["ask", "resend"] = "ask"
 
     kind = "lookup"
 
     def __post_init__(self) -> None:
         if self.settle_seconds <= 0:
             raise ValueError("a Lookup contract needs a positive settle time; otherwise use Blind")
+        if self.on_not_found not in ("ask", "resend"):
+            raise ValueError(f"on_not_found must be 'ask' or 'resend', not {self.on_not_found!r}")
 
 
 @dataclass(frozen=True)

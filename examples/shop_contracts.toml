@@ -1,6 +1,8 @@
 # Contracts for the demo shop (nottwice mcp-shop), for use with nottwice mcp-proxy.
 # Each tool that changes something names its contract and the arguments that identify an
 # action. Free text (subjects, message bodies) is deliberately left out of `identify`.
+# A lookup tool that finds nothing goes to a person. Add on_not_found = "resend" only if the
+# service guarantees that a late request can no longer run.
 
 [tools.refund]
 kind = "keyed"

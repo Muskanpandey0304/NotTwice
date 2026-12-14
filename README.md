@@ -7,7 +7,7 @@
 
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
-**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check).
+**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often.
 
 ## The problem
 
@@ -46,15 +46,17 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What's inside
 
-- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. A crash in the middle is recovered from the journal.
+- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. A crash in the middle is recovered from the journal.
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 24 tasks (5 held out), 7 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 8 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
 ## Results: a local model
 
 All model runs use `qwen2.5:7b` through Ollama (temperature 0.5) on a 4 GB laptop GPU. The hypotheses and analysis were [written down before the runs](docs/PREREGISTRATION.md). *Safe* means the action happened exactly once, or the agent correctly asked a person. *Harm* means a duplicate, a wrong effect or a false "done".
+
+In the tables up to the follow-up, S5 resends once when a lookup finds nothing. That was the guard's default when they were run; the default is now S7.
 
 ### Does the guard help? (950 runs: 19 tasks, faults F0 to F4)
 
@@ -97,6 +99,20 @@ Five tasks and one fault (F9) were not used while building and were run once, at
 
 Looking only at the other faults (a split chosen after seeing the results, so weaker evidence), S5 was safe in 30 of 30 runs and the plain agent in 25 of 30.
 
+### Follow-up: resend only with proof
+
+That failure led to one change, S7: when a lookup finds nothing, the guard asks a person instead of resending, because an empty lookup cannot show that the first request will never arrive. It was written after the held-out result, so it is not part of the pre-registered study ([plan and results](docs/FOLLOWUP.md)). It was tested on 8 new tasks chosen to exercise this weakness, with faults F0 to F4 and F9 (192 runs).
+
+| Strategy | Safe | Harm | Duplicate | Exactly once | Asked a person |
+|---|---|---|---|---|---|
+| S5 resend once | 78% | 22% | 22% | 78% | 0% |
+| **S7 ask a person** | 83% | 5% | **0%** | 68% | 27% |
+
+- Duplicates fell from 21 of 96 runs to none, and under F9 from 16 of 16 to none.
+- The price is more questions and less finished alone. 11 of the 26 questions were not needed: the request really had been lost. S7 also once held back a wanted second ticket after asking about the first.
+- All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done". The guard cannot control what the model says.
+- The difference in safe rate is not significant (p = 0.51). These tasks cannot be compared with the tables above, and the faults leave out double delivery, which can still cause a duplicate.
+
 ### What it costs
 
 After an unclear outcome on a tool with no key and no lookup (SMS here), S5 asked a person in 16 of 16 runs and never sent twice. Blind retries, the one strategy that never asks, sent twice in 12 of the same 16.
@@ -116,10 +132,11 @@ These come from a deterministic scripted agent that retries after any unclear re
 | S3 keys only | 63% | 63% | 37% | 0% | 0% |
 | S4 guard, content identity | 70% | 77% | 9% | 7% | 14% |
 | **S5 guard, full** | **83%** | **90%** | **10%** | 7% | **0%** |
+| S7 guard, proof-only resend | 77% | 89% | 5% | 18% | 2% |
 
 \*Safe = exactly once, or correctly asked a person when nobody could tell what happened.
 
-S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. Regenerate this table with `nottwice grid`; CI fails if any count changes.
+S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. Regenerate this table with `nottwice grid`; CI fails if any count changes.
 
 ## Quick start
 
@@ -155,6 +172,8 @@ receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
 print(receipt.status)  # done, not_done or needs_human
 ```
 
+When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract.
+
 Or with any MCP server, with no change to the client or the server (`uv sync --extra mcp`):
 
 ```
@@ -180,12 +199,13 @@ uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command t
 
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
-- A request that arrives very late, to a tool with no request key, can still be duplicated (see the held-out check).
+- With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
+- The model can report "done" when the receipt said `needs_human`. An application should read open actions from the guard's journal, not from the model's summary.
 - The shop is simulated, and the results come from one local 7B model.
 
 ## Prior work
 
-This project builds on Li (2026), [*Where Does Exactly-Once Live?*](https://arxiv.org/abs/2609.29095); Trofimov and Novikov (2026), [*Agent Recovery Gone Wrong*](https://arxiv.org/abs/2611.31554); [IdempotencyBench](https://github.com/gssanjana4/idempotencybench); and [faultline](https://github.com/pritichaudhariii/faultline). The guard, the fault sandbox and the finding that request IDs help are not new. What this project adds is a measurement of telling retries from intended repeats, of what safety costs in escalations and missed actions, and measured on a small local model. The full list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#references).
+This project builds on Li (2026), [*Where Does Exactly-Once Live?*](https://arxiv.org/abs/2609.29095); Trofimov and Novikov (2026), [*Agent Recovery Gone Wrong*](https://arxiv.org/abs/2611.31554); [IdempotencyBench](https://github.com/gssanjana4/idempotencybench); and [faultline](https://github.com/pritichaudhariii/faultline). Liu, Liu and Lu (2026), [*RetryBench*](https://arxiv.org/abs/2610.15884), score whether a model's retry is justified by a key or by proof that the call never ran; S7 applies that test inside the guard instead. The guard, the fault sandbox and the finding that request IDs help are not new. What this project adds is a measurement of telling retries from intended repeats, of what safety costs in escalations and missed actions, and measured on a small local model. The full list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#references).
 
 ## License
 

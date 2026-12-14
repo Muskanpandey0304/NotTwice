@@ -7,12 +7,13 @@ S3 keys only           the harness sends one key per tool call and reuses it on 
 S4 guard, content      full guard; identity from content only (blocks intended repeats)
 S5 guard, full         full guard with the uncertainty-scoped occurrence rule
 S6 guard, model keys   full guard; identity from a request_id the model chooses
+S7 guard, proof only   S5, but a lookup that finds nothing asks a person, never resends
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from nottwice.agent import prompts
@@ -34,16 +35,24 @@ LAB_CONTRACTS: dict[str, Contract] = {
         lookup_tool="find_tickets",
         lookup_args=("customer_id",),
         settle_seconds=SETTLE_SECONDS,
+        on_not_found="resend",
     ),
     "send_email": Lookup(
         identify=("customer_id", "template"),
         lookup_tool="list_sent_emails",
         lookup_args=("customer_id",),
         settle_seconds=SETTLE_SECONDS,
+        on_not_found="resend",
     ),
     "send_sms": Blind(identify=("customer_id", "template")),
     "set_address": Natural(identify=("order_id", "address")),
     "cancel_order": Natural(identify=("order_id",)),
+}
+
+# S7: the same tools, but nothing is resent on the strength of a lookup alone.
+PROOF_ONLY_CONTRACTS: dict[str, Contract] = {
+    tool: replace(contract, on_not_found="ask") if isinstance(contract, Lookup) else contract
+    for tool, contract in LAB_CONTRACTS.items()
 }
 
 Kind = Literal["plain", "retry", "keys", "guard"]
@@ -59,6 +68,7 @@ class Strategy:
     prompt_extras: tuple[str, ...] = ()
     identity: IdentityMode | None = None
     request_id_param: bool = False
+    proof_only: bool = False
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -77,6 +87,14 @@ STRATEGIES: dict[str, Strategy] = {
             (prompts.RECEIPT_RULE, prompts.REQUEST_ID_RULE),
             "model_key",
             request_id_param=True,
+        ),
+        Strategy(
+            "S7",
+            "guard, proof-only resend",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
         ),
     )
 }
@@ -130,7 +148,7 @@ class Harness:
             self.guard = Guard(
                 journal=journal,
                 transport=NetworkTransport(network),
-                contracts=LAB_CONTRACTS,
+                contracts=PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS,
                 clock=clock,
                 scope=scope,
                 session=session,

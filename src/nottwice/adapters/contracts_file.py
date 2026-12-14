@@ -11,6 +11,7 @@ identify = ["customer_id", "category"]
 lookup_tool = "find_tickets"
 lookup_args = ["customer_id"]
 settle_seconds = 60
+on_not_found = "ask"  # the default; "resend" only if late requests cannot run
 
 [tools.send_sms]
 kind = "blind"
@@ -41,6 +42,7 @@ def contract_from(name: str, raw: dict[str, Any]) -> Contract:
             settle_seconds=float(raw["settle_seconds"]),
             time_field=str(raw.get("time_field", "created_at")),
             clock_skew_seconds=float(raw.get("clock_skew_seconds", 0.0)),
+            on_not_found=raw.get("on_not_found", "ask"),
         )
     if kind == "blind":
         return Blind(identify)

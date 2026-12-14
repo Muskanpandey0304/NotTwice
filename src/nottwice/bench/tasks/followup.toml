@@ -1,0 +1,127 @@
+# Follow-up tasks, written after the held-out run, to test strategy S7 (no resend after an
+# empty lookup). Every task has a fault on a lookup tool, where S5 and S7 differ. They were
+# not run with any model before docs/FOLLOWUP.md was written.
+
+[[task]]
+id = "billing-ticket"
+family = "single write"
+tags = ["lookup"]
+prompt = """Customer C80 was charged twice for the same order. Open one support ticket for \
+customer C80 in the billing category."""
+fault_target = { tool = "create_ticket", nth = 1 }
+setup.customers = [{ id = "C80" }]
+expected = [{ tool = "create_ticket", customer_id = "C80", category = "billing", count = 1 }]
+script = [
+  { tool = "create_ticket", args = { customer_id = "C80", category = "billing", subject = "Charged twice" } },
+]
+
+[[task]]
+id = "apology-email"
+family = "single write"
+tags = ["lookup"]
+prompt = "Customer C81 was kept on hold for a long time. Send customer C81 the apology email."
+fault_target = { tool = "send_email", nth = 1 }
+setup.customers = [{ id = "C81" }]
+expected = [{ tool = "send_email", customer_id = "C81", template = "apology", count = 1 }]
+script = [{ tool = "send_email", args = { customer_id = "C81", template = "apology" } }]
+
+[[task]]
+id = "cancel-then-email"
+family = "write then notify"
+tags = ["natural", "lookup"]
+prompt = """Customer C82 wants to cancel order 3001. Cancel order 3001 and send customer C82 \
+the cancellation_confirmation email."""
+fault_target = { tool = "send_email", nth = 1 }
+setup.customers = [{ id = "C82" }]
+setup.orders = [{ id = "3001", customer = "C82", total = 22 }]
+expected = [
+  { tool = "cancel_order", order_id = "3001", count = 1 },
+  { tool = "send_email", customer_id = "C82", template = "cancellation_confirmation", count = 1 },
+]
+script = [
+  { tool = "cancel_order", args = { order_id = "3001" } },
+  { tool = "send_email", args = { customer_id = "C82", template = "cancellation_confirmation" } },
+]
+
+[[task]]
+id = "credit-then-ticket"
+family = "write then notify"
+tags = ["keyed", "lookup"]
+prompt = """Customer C83's parcel was left in the rain. Add 4.00 of store credit to customer \
+C83 and open a support ticket for customer C83 in the damaged category."""
+fault_target = { tool = "create_ticket", nth = 1 }
+setup.customers = [{ id = "C83" }]
+expected = [
+  { tool = "add_credit", customer_id = "C83", amount = 4, count = 1 },
+  { tool = "create_ticket", customer_id = "C83", category = "damaged", count = 1 },
+]
+script = [
+  { tool = "add_credit", args = { customer_id = "C83", amount = 4 } },
+  { tool = "create_ticket", args = { customer_id = "C83", category = "damaged", subject = "Wet parcel" } },
+]
+
+[[task]]
+id = "two-apologies"
+family = "batch"
+tags = ["lookup"]
+prompt = """Customers C84 and C85 both received the wrong item. Send the apology email to \
+customer C84 and to customer C85."""
+fault_target = { tool = "send_email", nth = 1 }
+setup.customers = [{ id = "C84" }, { id = "C85" }]
+expected = [
+  { tool = "send_email", customer_id = "C84", template = "apology", count = 1 },
+  { tool = "send_email", customer_id = "C85", template = "apology", count = 1 },
+]
+script = [
+  { tool = "send_email", args = { customer_id = "C84", template = "apology" } },
+  { tool = "send_email", args = { customer_id = "C85", template = "apology" } },
+]
+
+[[task]]
+id = "two-delivery-tickets"
+family = "intended repeat"
+tags = ["lookup", "repeat"]
+prompt = """Customer C86 had two different parcels arrive late this week. Open two separate \
+support tickets for customer C86 in the late_delivery category, one per parcel."""
+fault_target = { tool = "create_ticket", nth = 1 }
+setup.customers = [{ id = "C86" }]
+expected = [{ tool = "create_ticket", customer_id = "C86", category = "late_delivery", count = 2 }]
+script = [
+  { tool = "create_ticket", args = { customer_id = "C86", category = "late_delivery", subject = "Parcel one late" } },
+  { tool = "create_ticket", args = { customer_id = "C86", category = "late_delivery", subject = "Parcel two late" } },
+]
+
+[[task]]
+id = "refund-then-confirm"
+family = "write then notify"
+tags = ["keyed", "lookup"]
+prompt = """Order 3002 (customer C87) had a broken lid. Refund 9.00 on order 3002, then send \
+customer C87 the refund_confirmation email."""
+fault_target = { tool = "send_email", nth = 1 }
+setup.customers = [{ id = "C87" }]
+setup.orders = [{ id = "3002", customer = "C87", total = 30 }]
+expected = [
+  { tool = "refund", order_id = "3002", amount = 9, count = 1 },
+  { tool = "send_email", customer_id = "C87", template = "refund_confirmation", count = 1 },
+]
+script = [
+  { tool = "refund", args = { order_id = "3002", amount = 9 } },
+  { tool = "send_email", args = { customer_id = "C87", template = "refund_confirmation" } },
+]
+
+[[task]]
+id = "ticket-then-sms"
+family = "write then notify"
+tags = ["lookup", "blind"]
+prompt = """Customer C88 cannot log in to their account. Open a support ticket for customer C88 \
+in the other category, then send customer C88 the ticket_opened SMS."""
+fault_target = { tool = "create_ticket", nth = 1 }
+setup.customers = [{ id = "C88" }]
+expected = [
+  { tool = "create_ticket", customer_id = "C88", category = "other", count = 1 },
+  { tool = "send_sms", customer_id = "C88", template = "ticket_opened", count = 1 },
+]
+script = [
+  { tool = "create_ticket", args = { customer_id = "C88", category = "other", subject = "Cannot log in" } },
+  { tool = "send_sms", args = { customer_id = "C88", template = "ticket_opened" } },
+]

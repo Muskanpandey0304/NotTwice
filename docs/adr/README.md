@@ -10,3 +10,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0004](0004-retry-escalated-keyed-actions.md) | Retry escalated Keyed and Natural actions on a later call (D14) | accepted |
 | [0005](0005-recover-text-tool-calls.md) | Read tool calls written as text, cap reply length, time out per run (D15) | accepted |
 | [0006](0006-pilot-prompt-and-receipt-wording.md) | Prompt, reminder and receipt wording from the pilot (D16) | accepted |
+| [0007](0007-resend-only-with-proof.md) | An empty lookup goes to a person unless the contract allows a resend (D17) | accepted |

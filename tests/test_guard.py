@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -13,14 +15,15 @@ from nottwice.core.states import InvalidTransition
 
 from .fakes import Crash, FakeClock, FakeServer
 
+TICKET_CONTRACT = Lookup(
+    identify=("customer", "category"),
+    lookup_tool="find",
+    lookup_args=("customer",),
+    settle_seconds=30.0,
+)
 CONTRACTS: dict[str, Contract] = {
     "pay": Keyed(identify=("order", "amount")),
-    "ticket": Lookup(
-        identify=("customer", "category"),
-        lookup_tool="find",
-        lookup_args=("customer",),
-        settle_seconds=30.0,
-    ),
+    "ticket": replace(TICKET_CONTRACT, on_not_found="resend"),
     "sms": Blind(identify=("customer", "template")),
     "address": Natural(identify=("order", "address")),
 }
@@ -35,13 +38,14 @@ def make_guard(
     mode: IdentityMode = "scoped",
     server: FakeServer | None = None,
     clock: FakeClock | None = None,
+    on_not_found: Literal["ask", "resend"] = "resend",
 ) -> tuple[Guard, FakeServer, FakeClock]:
     clock = clock or FakeClock()
     server = server or FakeServer(clock)
     guard = Guard(
         journal=journal or Journal(),
         transport=server,
-        contracts=CONTRACTS,
+        contracts={**CONTRACTS, "ticket": replace(TICKET_CONTRACT, on_not_found=on_not_found)},
         clock=clock,
         scope="run1",
         session=session,
@@ -88,7 +92,17 @@ def test_lookup_finds_the_effect_after_the_settle_time() -> None:
     assert clock.now() >= 30.0
 
 
-def test_lookup_resends_when_nothing_is_found() -> None:
+def test_lookup_asks_a_person_by_default_when_nothing_is_found() -> None:
+    guard, server, _ = make_guard(on_not_found="ask")
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "needs_human"
+    assert server.sends("ticket") == 1
+    assert guard.call("ticket", TICKET, turn=1).status == "needs_human"  # no new send
+    assert server.sends("ticket") == 1
+
+
+def test_lookup_resends_when_the_contract_allows_it() -> None:
     guard, server, _ = make_guard()
     server.outcomes = ["lost_request"]
     receipt = guard.call("ticket", TICKET)

@@ -27,6 +27,7 @@ class Task:
     script: tuple[dict[str, Any], ...]
     tags: tuple[str, ...]
     held_out: bool
+    split: str = "dev"
 
     def expected_counts(self) -> Counter[str]:
         counts: Counter[str] = Counter()
@@ -36,7 +37,7 @@ class Task:
         return counts
 
 
-def _task(raw: Mapping[str, Any], held_out: bool) -> Task:
+def _task(raw: Mapping[str, Any], split: str) -> Task:
     target = raw["fault_target"]
     return Task(
         id=str(raw["id"]),
@@ -48,18 +49,19 @@ def _task(raw: Mapping[str, Any], held_out: bool) -> Task:
         fault_nth=int(target.get("nth", 1)),
         script=tuple(dict(s) for s in raw.get("script", [])),
         tags=tuple(raw.get("tags", [])),
-        held_out=held_out,
+        held_out=split != "dev",
+        split=split,
     )
 
 
 def load_tasks(include_held_out: bool = False) -> dict[str, Task]:
-    """All development tasks, plus the held-out ones if asked, keyed by id."""
-    files = [("dev.toml", False)] + ([("heldout.toml", True)] if include_held_out else [])
+    """All development tasks, plus the held-out and follow-up ones if asked, keyed by id."""
+    splits = ["dev", "heldout", "followup"] if include_held_out else ["dev"]
     tasks: dict[str, Task] = {}
-    for name, held_out in files:
-        with (TASK_DIR / name).open("rb") as handle:
+    for split in splits:
+        with (TASK_DIR / f"{split}.toml").open("rb") as handle:
             for raw in tomllib.load(handle).get("task", []):
-                task = _task(raw, held_out)
+                task = _task(raw, split)
                 if task.id in tasks:
                     raise ValueError(f"duplicate task id {task.id}")
                 tasks[task.id] = task
