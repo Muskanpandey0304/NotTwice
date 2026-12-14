@@ -20,6 +20,8 @@ pytest.importorskip("mcp")
 import anyio
 from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
 
+from nottwice.adapters.mcp_proxy import refusal_of
+
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
 REFUND = {"order_id": "1042", "amount": 10}
@@ -70,12 +72,8 @@ def test_through_the_proxy_the_refund_happens_once(tmp_path: Path) -> None:
     assert "idempotency_key" not in result["refund_args"]  # the guard owns keys
 
 
-async def _refund_through_proxy(
-    tmp_path: Path, delay: float, patience: list[float]
-) -> tuple[list[Any], dict[str, Any], str]:
-    """Put the proxy in front of the typed server and call `refund` once for each entry of
-    `patience`, the seconds the client waits for an answer. Returns the answers (None where
-    the client gave up), the tools as listed, and the server's log of refunds made."""
+def _typed_proxy(tmp_path: Path, delay: float = 0.0) -> tuple[StdioServerParameters, Path]:
+    """The proxy in front of the typed server, and the file that server logs refunds in."""
     log, contracts = tmp_path / "refunds.txt", tmp_path / "contracts.toml"
     contracts.write_text('[tools.refund]\nkind = "blind"\nidentify = ["order_id", "amount"]\n')
     params = StdioServerParameters(
@@ -86,6 +84,16 @@ async def _refund_through_proxy(
             *(sys.executable, str(ROOT / "tests" / "typed_server.py"), str(log), str(delay)),
         ],
     )
+    return params, log
+
+
+async def _refund_through_proxy(
+    tmp_path: Path, delay: float, patience: list[float]
+) -> tuple[list[Any], dict[str, Any], str]:
+    """Call `refund` once for each entry of `patience`, the seconds the client waits for an
+    answer. Returns the answers (None where the client gave up), the tools as listed, and the
+    server's log of refunds made."""
+    params, log = _typed_proxy(tmp_path, delay)
     answers: list[Any] = []
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
@@ -121,6 +129,22 @@ def test_a_client_that_gives_up_and_tries_again_refunds_once(tmp_path: Path) -> 
     assert log == "1042 10\n"
 
 
+def test_a_call_the_server_would_refuse_is_not_sent(tmp_path: Path) -> None:
+    async def client(params: StdioServerParameters) -> list[dict[str, Any]]:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            short = await session.call_tool("refund", {"order_id": "1042"})
+            full = await session.call_tool("refund", REFUND)
+            return [json.loads(_text(short)), json.loads(_text(full))]
+
+    params, log = _typed_proxy(tmp_path)
+    short, full = anyio.run(client, params)
+    assert short["status"] == "not_done"  # not "needs_human": nothing was sent
+    assert "amount" in short["note"]
+    assert full["status"] == "done"
+    assert log.read_text() == "1042 10\n"
+
+
 async def _refund_once(command: list[str]) -> str:
     """One refund through `command`, then what the shop says has been refunded."""
     params = StdioServerParameters(command=command[0], args=command[1:])
@@ -143,3 +167,9 @@ def test_a_later_proxy_run_replays_only_the_same_task(
     # Each run starts a new shop, so the figure is what that run really did.
     assert anyio.run(_refund_once, proxy) == "10.00"
     assert anyio.run(_refund_once, proxy) == second_run
+
+
+def test_unknown_arguments_are_refused_only_where_the_schema_allows_no_others() -> None:
+    schema = {"properties": {"a": {}}, "required": ["a"]}
+    assert refusal_of(schema, {"a": 1, "b": 2}) is None
+    assert "b" in str(refusal_of({**schema, "additionalProperties": False}, {"a": 1, "b": 2}))

@@ -244,7 +244,7 @@ tools.recover()  # once at start-up
 receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
 ```
 
-A tool reports what happened by how it returns: a value means done; `ToolRejected` means definitely not done; `TimeoutError` or any other exception means the outcome is unknown.
+A tool reports what happened by how it returns: a value means done; `ToolRejected` means definitely not done; `TimeoutError` or any other exception means the outcome is unknown. Arguments are checked against the function's signature before the call, so a call that could never work is `not_done` at once and not an unknown outcome.
 
 As an MCP proxy, with no change to the client or the server:
 
@@ -252,7 +252,7 @@ As an MCP proxy, with no change to the client or the server:
 nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP server>
 ```
 
-The proxy passes the tool list through, hiding the idempotency key of `Keyed` tools, and guards each call to a tool named in the contracts file (see `examples/shop_contracts.toml`). An upstream error whose text starts with `rejected:` means nothing happened; any other error, or no answer within 30 seconds, is an unknown outcome. The proxy calls `recover()` when it starts.
+The proxy passes the tool list through, hiding the idempotency key of `Keyed` tools, and guards each call to a tool named in the contracts file (see `examples/shop_contracts.toml`). A guarded call that the server's input schema rules out is not sent. An upstream error whose text starts with `rejected:` means nothing happened; any other error, or no answer within 30 seconds, is an unknown outcome. The proxy calls `recover()` when it starts.
 
 ## 6. The lab
 

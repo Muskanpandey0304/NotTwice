@@ -55,6 +55,23 @@ def _loop_is_running() -> bool:
     return True
 
 
+def _refusal(function: Callable[..., Any], args: Mapping[str, Any]) -> str | None:
+    """Why `function(**args)` cannot work, or None. It is asked before the call, so a refusal
+    means for certain that nothing happened."""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):  # Python cannot describe it, so there is nothing to check
+        return None
+    # A decorator may fill arguments in by itself, so only an unwrapped function can be said
+    # to miss one.
+    bind = signature.bind_partial if hasattr(function, "__wrapped__") else signature.bind
+    try:
+        bind(**args)
+    except TypeError as error:
+        return f"bad arguments: {error}"
+    return None
+
+
 class FunctionTransport:
     def __init__(self) -> None:
         self.functions: dict[str, Callable[..., Any]] = {}
@@ -62,6 +79,8 @@ class FunctionTransport:
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
         function = self.functions[tool]
+        if refusal := _refusal(function, args):
+            return Reply("rejected", detail=refusal)
         try:
             result = function(**args)
             if inspect.isawaitable(result):  # an async tool has done nothing yet

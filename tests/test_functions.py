@@ -4,6 +4,7 @@ tools."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from collections.abc import Coroutine
 from pathlib import Path
@@ -13,6 +14,8 @@ import pytest
 
 from nottwice import Blind, Keyed
 from nottwice.adapters.functions import GuardedTools, ToolRejected
+
+from .fakes import FakeClock
 
 REFUND = {"order_id": "1042", "amount": 10}
 
@@ -65,6 +68,69 @@ def test_a_run_that_dies_before_the_answer_is_not_repeated(
     receipt = _tools(journal, refunds).call("refund", REFUND)
     assert (receipt.status, receipt.decision) == ("done", "replay")
     assert len(refunds) == 1
+
+
+# ---- arguments ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [({**REFUND, "note": "agreed"}, "note"), ({"order_id": "1042"}, "amount")],
+    ids=["one the tool does not have", "a required one left out"],
+)
+def test_bad_arguments_are_refused_at_once(
+    tmp_path: Path, args: dict[str, Any], named: str
+) -> None:
+    clock, refunds = FakeClock(), list[int]()
+    tools = GuardedTools(tmp_path / "j.db", clock=clock)
+
+    @tools.guarded(Keyed(identify=("order_id", "amount")))
+    def refund(order_id: str, amount: int, idempotency_key: str) -> None:
+        refunds.append(amount)
+
+    receipt = tools.call("refund", args)
+    assert receipt.status == "not_done"
+    assert named in receipt.note  # the model learns what to correct
+    assert (refunds, clock.now()) == ([], 0.0)  # nothing ran, and nothing was waited for
+    assert tools.call("refund", REFUND).status == "done"
+    assert refunds == [10]
+
+
+def test_a_decorator_may_fill_in_an_argument(tmp_path: Path) -> None:
+    def with_region(function: Any) -> Any:
+        @functools.wraps(function)
+        def wrapper(**kwargs: Any) -> Any:
+            return function(region="eu", **kwargs)
+
+        return wrapper
+
+    tools = GuardedTools(tmp_path / "j.db")
+    sent: list[tuple[str, str]] = []
+
+    @tools.guarded(Blind(identify=("to",)))
+    @with_region
+    def send_email(region: str, to: str) -> None:
+        sent.append((region, to))
+
+    assert tools.call("send_email", {"to": "a"}).status == "done"
+    assert tools.call("send_email", {"to": "b", "cc": "c"}).status == "not_done"
+    assert sent == [("eu", "a")]
+
+
+def test_a_tool_may_have_its_own_request_id_argument(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    cancelled: list[str] = []
+
+    @tools.guarded(Blind(identify=("request_id",)))
+    def cancel_request(request_id: str) -> None:
+        cancelled.append(request_id)
+        if request_id == "R1":
+            raise TimeoutError
+
+    assert tools.call("cancel_request", {"request_id": "R1"}).status == "needs_human"
+    other = tools.call("cancel_request", {"request_id": "R2"})
+    assert (other.status, other.decision) == ("done", "new")  # not a repeat of R1
+    assert cancelled == ["R1", "R2"]
 
 
 # ---- async tools -------------------------------------------------------------------------

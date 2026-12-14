@@ -63,14 +63,33 @@ def reply_from(result: Any) -> Reply:
     return Reply("ok", parsed if isinstance(parsed, dict) else {"text": text})
 
 
+def refusal_of(schema: Mapping[str, Any], args: Mapping[str, Any]) -> str | None:
+    """Why the server would refuse these arguments without running anything, or None. Only
+    what its input schema makes certain: a value of the wrong type may still be converted."""
+    missing = [name for name in schema.get("required", []) if name not in args]
+    if missing:
+        return f"bad arguments: missing {', '.join(missing)}"
+    if schema.get("additionalProperties") is False and not schema.get("patternProperties"):
+        unknown = [name for name in args if name not in schema.get("properties", {})]
+        if unknown:
+            return f"bad arguments: unknown {', '.join(unknown)}"
+    return None
+
+
 class McpTransport:
     """Lets the (synchronous) guard call the upstream server from a worker thread."""
 
     def __init__(self, session: ClientSession, timeout: float = 30.0) -> None:
         self.session = session
         self.timeout = timeout
+        self.schemas: dict[str, Mapping[str, Any]] = {}  # the upstream's input schemas
+
+    def learn(self, tools: Sequence[Any]) -> None:
+        self.schemas.update({tool.name: tool.input_schema for tool in tools})
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
+        if refusal := refusal_of(self.schemas.get(tool, {}), args):
+            return Reply("rejected", detail=refusal)
         try:
             result = anyio.from_thread.run(self._call, tool, dict(args))
         except TimeoutError:
@@ -116,6 +135,17 @@ def receipt_result(receipt: Receipt) -> types.CallToolResult:
     )
 
 
+async def all_tools(session: ClientSession) -> list[Any]:
+    """Every tool the server lists, page by page."""
+    page = await session.list_tools()
+    tools = list(page.tools)
+    while page.next_cursor:
+        cursor = types.PaginatedRequestParams(cursor=page.next_cursor)
+        page = await session.list_tools(params=cursor)
+        tools += page.tools
+    return tools
+
+
 def list_server_tools(command: Sequence[str]) -> list[Any]:
     """Start an MCP server, ask it for its tools, and stop it. No tool is called."""
 
@@ -123,13 +153,7 @@ def list_server_tools(command: Sequence[str]) -> list[Any]:
         params = StdioServerParameters(command=command[0], args=list(command[1:]))
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
-            page = await session.list_tools()
-            tools = list(page.tools)
-            while page.next_cursor:
-                cursor = types.PaginatedRequestParams(cursor=page.next_cursor)
-                page = await session.list_tools(params=cursor)
-                tools += page.tools
-            return tools
+            return await all_tools(session)
 
     return anyio.run(listing)
 
@@ -152,9 +176,11 @@ async def _main(
         ClientSession(up_read, up_write) as upstream,
     ):
         await upstream.initialize()
+        transport = McpTransport(upstream)
+        transport.learn(await all_tools(upstream))
         guard = Guard(
             journal=Journal(journal_path),
-            transport=McpTransport(upstream),
+            transport=transport,
             contracts=contracts,
             clock=SystemClock(),
             scope="mcp" if task is None else task,
@@ -182,6 +208,7 @@ async def _main(
 
         async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
             listed = await upstream.list_tools(params=params)
+            transport.learn(listed.tools)
             return types.ListToolsResult(
                 tools=as_offered(listed.tools, contracts), next_cursor=listed.next_cursor
             )

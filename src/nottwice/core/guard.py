@@ -109,7 +109,9 @@ class Guard:
     def call(self, tool: str, args: Mapping[str, Any], turn: int = 0) -> Receipt:
         contract = self.contracts[tool]
         args = dict(args)
-        model_key = args.pop(self.model_key_param, None)
+        model_key = None
+        if self.identity_mode == "model_key":  # the model names its actions in this argument
+            model_key = args.pop(self.model_key_param, None)
         # The guard, not the caller, owns keys, references and deadlines.
         if isinstance(contract, Keyed):
             args.pop(contract.key_param, None)
