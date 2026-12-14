@@ -17,6 +17,10 @@ on_not_found = "ask"  # the default; "resend" only if late requests cannot run
 # expiry_param = "valid_until"
 # expires_after = 30
 # as_of_field = "as_of"  # the lookup reply says up to what time it is complete
+# If the lookup reply is shaped differently (a dot goes one level down):
+# items_field = "data.tickets"            # the list of items; "items" if not given
+# time_field = "createdAt"                # when an item was made; "created_at" if not given
+# item_fields = { customer_id = "owner.id" }  # an item's name for an argument
 
 [tools.send_sms]
 kind = "blind"
@@ -40,8 +44,8 @@ def contract_from(name: str, raw: dict[str, Any]) -> Contract:
     identify = tuple(str(field) for field in raw.get("identify", []))
     if not identify:
         raise ValueError(f"tool {name}: 'identify' must list at least one argument")
-    contract = _contract(name, identify, raw)
     try:
+        contract = _contract(identify, raw)
         return replace(
             contract,
             numbers=tuple(str(field) for field in raw.get("numbers", [])),
@@ -51,7 +55,7 @@ def contract_from(name: str, raw: dict[str, Any]) -> Contract:
         raise ValueError(f"tool {name}: {error}") from error
 
 
-def _contract(name: str, identify: tuple[str, ...], raw: dict[str, Any]) -> Contract:
+def _contract(identify: tuple[str, ...], raw: dict[str, Any]) -> Contract:
     kind = raw.get("kind")
     if kind == "keyed":
         return Keyed(identify, key_param=str(raw.get("key_param", "idempotency_key")))
@@ -69,12 +73,14 @@ def _contract(name: str, identify: tuple[str, ...], raw: dict[str, Any]) -> Cont
             expires_after=float(raw.get("expires_after", 0.0)),
             as_of_field=raw.get("as_of_field"),
             max_looks=int(raw.get("max_looks", 3)),
+            items_field=str(raw.get("items_field", "items")),
+            item_fields={str(k): str(v) for k, v in raw.get("item_fields", {}).items()},
         )
     if kind == "blind":
         return Blind(identify)
     if kind == "natural":
         return Natural(identify)
-    raise ValueError(f"tool {name}: kind must be keyed, lookup, blind or natural, not {kind!r}")
+    raise ValueError(f"kind must be keyed, lookup, blind or natural, not {kind!r}")
 
 
 def load_contracts(path: Path) -> dict[str, Contract]:

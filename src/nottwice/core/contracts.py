@@ -30,6 +30,10 @@ A Lookup tool can make "not found" into proof, if the service cooperates:
   after that a person decides. Without this field the guard has to trust that lookups are
   never later than the settle time.
 
+A lookup reply is expected to hold a list under `items_field`, each item with a
+`time_field` and the identifying fields. `item_fields` gives the name an item uses where it
+differs from the argument's. A reply that cannot be read goes to a person (see lookup.py).
+
 Every contract names the arguments that identify an action (`identify`). Their values must
 match exactly, apart from spaces and the way a number is written. `numbers` names those of
 them that are quantities even when given as text ("10.00"), and `ignore_case` those where
@@ -38,8 +42,8 @@ capitals do not matter (see identity.py).
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 
@@ -81,11 +85,17 @@ class Lookup:
     max_looks: int = 3
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
+    items_field: str = "items"  # where the lookup reply has its list
+    item_fields: Mapping[str, str] = field(default_factory=dict)  # argument -> name in an item
 
     kind = "lookup"
 
     def __post_init__(self) -> None:
         _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        held = (*self.identify, self.ref_param)
+        unknown = [name for name in self.item_fields if name not in held]
+        if unknown:
+            raise ValueError(f"item_fields names no identifying field: {', '.join(unknown)}")
         if self.settle_seconds <= 0:
             raise ValueError("a Lookup contract needs a positive settle time; otherwise use Blind")
         if self.on_not_found not in ("ask", "resend"):

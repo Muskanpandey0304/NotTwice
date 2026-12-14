@@ -61,6 +61,8 @@ def reply_from(result: Any) -> Reply:
         parsed = json.loads(text)
     except ValueError:
         parsed = None
+    if isinstance(parsed, list):
+        return Reply("ok", {"result": parsed})
     return Reply("ok", parsed if isinstance(parsed, dict) else {"text": text})
 
 

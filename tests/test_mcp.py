@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,7 +21,8 @@ pytest.importorskip("mcp")
 import anyio
 from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
 
-from nottwice.adapters.mcp_proxy import number_arguments, refusal_of
+from nottwice.adapters.contracts_file import contract_from
+from nottwice.adapters.mcp_proxy import number_arguments, refusal_of, reply_from
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
@@ -184,6 +186,15 @@ def test_a_later_proxy_run_replays_only_the_same_task(
     assert anyio.run(_refund_once, proxy) == second_run
 
 
+def test_a_bare_json_list_from_a_server_stays_a_list() -> None:
+    answer = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text='[{"id": "T-1"}]')],
+        is_error=False,
+        structured_content=None,
+    )
+    assert reply_from(answer).payload == {"result": [{"id": "T-1"}]}
+
+
 def test_only_arguments_the_schema_calls_numbers_are_read_as_numbers() -> None:
     properties = {
         "a": {"type": "number"},
@@ -200,3 +211,12 @@ def test_unknown_arguments_are_refused_only_where_the_schema_allows_no_others() 
     schema = {"properties": {"a": {}}, "required": ["a"]}
     assert refusal_of(schema, {"a": 1, "b": 2}) is None
     assert "b" in str(refusal_of({**schema, "additionalProperties": False}, {"a": 1, "b": 2}))
+
+
+@pytest.mark.parametrize(
+    "mistake", [{"item_fields": {"subject": "title"}}, {"numbers": ["amout"]}, {"kind": "x"}]
+)
+def test_a_mistake_in_a_contracts_file_names_the_tool(mistake: dict[str, Any]) -> None:
+    raw = {"kind": "lookup", "identify": ["amount"], "lookup_tool": "f", "settle_seconds": 5}
+    with pytest.raises(ValueError, match=r"^tool create: "):
+        contract_from("create", raw | mistake)

@@ -125,6 +125,8 @@ Each guarded tool declares what it allows. This is the most important input: the
 
 A `Lookup` tool with no known settle time must be declared `Blind`. This follows Li (2026), who proves that checking alone cannot give exactly-once behaviour without a bound on how long a request can stay in flight. A lookup counts an item as this action's effect only if its fields match and its time is not earlier than the action's first send, so earlier occurrences of the same action are not mistaken for this one.
 
+The contract also says how to read the reply: `items_field`, `item_fields` and `time_field`, with a dot for one level down. Times may be seconds or milliseconds since 1970, or ISO 8601 text with a time zone. A reply that cannot be read for certain is never taken as "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)).
+
 ### 5.2 Action identity: retry or intended repeat?
 
 This is the central design problem. When a call arrives, the guard must decide whether it is a new action or a retry of an earlier one.
@@ -447,6 +449,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D21 | An empty lookup counts only if it says it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) | a lagging lookup looks the same as "it never happened" | the service must report the time; the guard waits longer |
 | D22 | Finished actions are replayed only within a named task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) | one scope for every run turned a later, wanted action into a silent "done" | without a name, a restarted task can repeat what the agent was already told |
 | D23 | Identifying values match exactly unless the contract says otherwise ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)) | loose matching took two real things for one, so the second could be held back | a retry that rewrites a value is a new action |
+| D24 | An unread lookup reply is never taken for "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)) | another reply format counted as nothing found, and could be resent | a service the guard cannot read asks a person |
 
 ## 11. Known limits
 

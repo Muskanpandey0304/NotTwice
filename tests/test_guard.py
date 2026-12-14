@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
-from nottwice.core import Blind, Guard, IdentityMode, Journal, Keyed, Lookup, Natural, State
+from nottwice.core import (
+    Blind,
+    Guard,
+    IdentityMode,
+    Journal,
+    Keyed,
+    Lookup,
+    Natural,
+    Reply,
+    State,
+)
 from nottwice.core.contracts import Contract
 from nottwice.core.states import InvalidTransition
 
@@ -483,3 +495,145 @@ def test_a_lookup_that_does_not_say_how_recent_it_is_goes_to_a_person() -> None:
     receipt = guard.call("ticket", TICKET)
     assert receipt.status == "needs_human"
     assert server.sends("ticket") == 1
+
+
+# ---- lookup replies of other shapes ---------------------------------------------------------
+
+Shape = Callable[[list[dict[str, Any]]], dict[str, Any]]
+
+
+class Reshaped:
+    """The fake server, but its lookup answers in another service's format."""
+
+    def __init__(self, server: FakeServer, shape: Shape) -> None:
+        self.server, self.shape = server, shape
+
+    def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
+        reply = self.server.send(tool, args)
+        if tool == "find":
+            return Reply("ok", self.shape(reply.payload["items"]))
+        return reply
+
+
+def lost_reply_ticket(
+    shape: Shape, outcome: str = "lost_reply", **contract: Any
+) -> tuple[str, int]:
+    """A ticket whose reply (or request) is lost, looked up in a reply of this shape, with
+    resending allowed. Returns the receipt's status and how many tickets the service has."""
+    clock = FakeClock()
+    clock.t = 1_800_000_000.5  # a real time, not on a whole second
+    server = FakeServer(clock)
+    guard = Guard(
+        journal=Journal(),
+        transport=Reshaped(server, shape),
+        contracts={"ticket": replace(TICKET_CONTRACT, on_not_found="resend", **contract)},
+        clock=clock,
+        scope="run1",
+        session="s0",
+    )
+    server.outcomes = [outcome]
+    server.effects.append({**TICKET, "created_at": clock.t - 3600})  # an hour ago, not ours
+    receipt = guard.call("ticket", TICKET)
+    return receipt.status, len(server.effects) - 1
+
+
+def iso(seconds: float) -> str:
+    return datetime.fromtimestamp(int(seconds), UTC).isoformat()  # to the second, as many do
+
+
+def with_times(write: Callable[[float], Any]) -> Shape:
+    return lambda items: {"items": [{**i, "created_at": write(i["created_at"])} for i in items]}
+
+
+@pytest.mark.parametrize(
+    "write",
+    [iso, lambda t: iso(t).replace("+00:00", "Z"), int, lambda t: int(t * 1000), str],
+    ids=["ISO text", "ISO text with Z", "whole seconds", "milliseconds", "seconds as text"],
+)
+def test_a_lookup_may_write_times_in_other_ways(write: Callable[[float], Any]) -> None:
+    assert lost_reply_ticket(with_times(write)) == ("done", 1)
+
+
+def test_an_older_item_in_milliseconds_is_not_taken_for_ours() -> None:
+    in_ms = with_times(lambda t: int(t * 1000))
+    assert lost_reply_ticket(in_ms, "lost_request") == ("done", 1)  # sent again
+
+
+def test_a_bare_list_is_a_reply_too() -> None:
+    assert lost_reply_ticket(lambda items: {"result": items}) == ("done", 1)
+
+
+def test_a_contract_can_say_where_the_items_are() -> None:
+    def nested(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"data": {"tickets": items}}
+
+    assert lost_reply_ticket(nested, items_field="data.tickets") == ("done", 1)
+
+
+def test_a_contract_can_say_what_the_items_call_things() -> None:
+    def renamed(items: list[dict[str, Any]]) -> dict[str, Any]:
+        theirs = [{"owner": {"id": i["customer"]}, "type": i["category"]} for i in items]
+        times = [{"created_at": i["created_at"]} for i in items]
+        return {"items": [a | b for a, b in zip(theirs, times, strict=True)]}
+
+    names = {"customer": "owner.id", "category": "type"}
+    assert lost_reply_ticket(renamed, item_fields=names) == ("done", 1)
+
+
+def test_items_need_not_repeat_what_the_lookup_was_asked_for() -> None:
+    def without_customer(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": [{k: v for k, v in i.items() if k != "customer"} for i in items]}
+
+    assert lost_reply_ticket(without_customer) == ("done", 1)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda items: {"tickets": items},
+        lambda items: {"text": "1 ticket found"},
+        lambda items: {"items": [i.get("n", "T-1") for i in items]},
+        lambda items: {"items": [{"customer": i["customer"]} for i in items]},
+        with_times(lambda t: iso(t)[:19]),  # no time zone
+        with_times(lambda t: "today"),
+        with_times(lambda t: "20270115"),
+        with_times(lambda t: int(t * 1_000_000)),
+    ],
+    ids=[
+        *("other list name", "plain text", "only IDs", "no category", "no zone", "not a time"),
+        *("date without a time", "microseconds"),
+    ],
+)
+def test_a_reply_that_cannot_be_read_is_never_taken_as_not_found(shape: Shape) -> None:
+    assert lost_reply_ticket(shape) == ("needs_human", 1)
+
+
+def test_a_value_the_service_chose_itself_does_not_hide_our_item() -> None:
+    def with_default(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": [{"category": "general", **i} for i in items]}
+
+    server = FakeServer(FakeClock())
+    guard = Guard(
+        journal=Journal(),
+        transport=Reshaped(server, with_default),
+        contracts={"ticket": replace(TICKET_CONTRACT, on_not_found="resend")},
+        clock=server.clock,
+        scope="run1",
+        session="s0",
+    )
+    server.outcomes = ["lost_reply"]
+    receipt = guard.call("ticket", {"customer": "C1", "subject": "Broken"})  # no category
+    assert receipt.status == "needs_human"
+    assert len(server.effects) == 1  # not sent again beside the ticket it had made
+
+
+def test_how_recent_a_lookup_is_may_be_written_as_text() -> None:
+    def shape(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": items, "meta": {"as_of": iso(2_000_000_000)}}
+
+    assert lost_reply_ticket(shape, "lost_request", as_of_field="meta.as_of") == ("done", 1)
+
+
+def test_a_field_name_that_is_not_identifying_is_a_mistake() -> None:
+    with pytest.raises(ValueError, match="subject"):
+        replace(TICKET_CONTRACT, item_fields={"subject": "title"})

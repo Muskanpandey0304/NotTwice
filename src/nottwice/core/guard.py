@@ -32,8 +32,9 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from .contracts import Blind, Contract, Keyed, Lookup, Natural
-from .identity import action_id_of, canonical_value, describe, identity_of
+from .identity import action_id_of, describe, identity_of
 from .journal import Action, Journal
+from .lookup import Answer, at, moment, read_reply
 from .receipts import Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
 
@@ -347,23 +348,23 @@ class Guard:
                 action = self._resend(action, contract)
             elif isinstance(contract, Lookup):
                 action = self._move(action, State.CHECKING)
-                found, item = self._check(action, contract)
-                if found == "error":
+                answer = self._check(action, contract)
+                if answer.verdict == "error":
                     return self._move(action, State.ESCALATED, detail="lookup failed")
-                if found == "unsure":
+                if answer.verdict == "unsure":
                     return self._move(
-                        action,
-                        State.ESCALATED,
-                        detail="the lookup cannot tell whether this is the action asked for",
+                        action, State.ESCALATED, detail=f"the lookup cannot tell: {answer.why}"
                     )
-                if found == "stale":
+                if answer.verdict == "stale":
                     return self._move(
                         action,
                         State.ESCALATED,
                         detail="the lookup cannot show that it is up to date",
                     )
-                if found == "found":
-                    action = self._move(action, State.DONE, result=item, detail="found by lookup")
+                if answer.verdict == "found":
+                    action = self._move(
+                        action, State.DONE, result=dict(answer.item), detail="found by lookup"
+                    )
                 elif not contract.may_resend:
                     return self._move(
                         action,
@@ -382,12 +383,9 @@ class Guard:
                 )
         return action
 
-    def _check(
-        self, action: Action, contract: Lookup
-    ) -> tuple[Literal["found", "absent", "unsure", "stale", "error"], dict[str, Any]]:
+    def _check(self, action: Action, contract: Lookup) -> Answer:
         """Look the action up once the settle time has passed. "absent" means not found in an
-        answer that may be trusted; "unsure" that the answer cannot tell; "stale" that no
-        answer was recent enough."""
+        answer that may be trusted; "stale" means no answer was recent enough for that."""
         now = self.clock.now()
         sent = action.last_sent_at if action.last_sent_at is not None else now
         due = sent + contract.settle_seconds
@@ -403,65 +401,14 @@ class Guard:
                 self.clock.sleep(min(behind + 1.0, contract.settle_seconds))
             reply = self.transport.send(contract.lookup_tool, lookup_args)
             if reply.status != "ok":
-                return "error", {}
-            found, item = self._find(action, contract, reply.payload)
-            if found == "found" or contract.as_of_field is None:
-                return found, item
-            as_of = reply.payload.get(contract.as_of_field)
-            if not isinstance(as_of, int | float):
+                return Answer("error")
+            answer = read_reply(action, contract, reply.payload)
+            if answer.verdict == "found" or contract.as_of_field is None:
+                return answer
+            as_of = moment(at(reply.payload, contract.as_of_field))
+            if as_of is None:
                 break
-            behind = cutoff - as_of
+            behind = cutoff - as_of.seconds
             if behind <= 0:
-                return found, item
-        return "stale", {}
-
-    def _find(
-        self, action: Action, contract: Lookup, payload: Mapping[str, Any]
-    ) -> tuple[Literal["found", "absent", "unsure"], dict[str, Any]]:
-        since = (action.first_sent_at or 0.0) - contract.clock_skew_seconds
-        items = payload.get("items", [])
-        unsure = False  # an item that might be ours: then "not found" would prove nothing
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            if contract.ref_param and item.get(contract.ref_param) == action.action_id:
-                return "found", item
-            likeness = _likeness(item, action.args, contract)
-            stamp = item.get(contract.time_field)
-            if not (likeness and isinstance(stamp, int | float) and stamp >= since):
-                continue
-            if contract.ref_param is None:
-                if likeness == "same":
-                    return "found", item
-                unsure = True
-            # A matching item with no reference field at all means the service does not
-            # return references, so not finding ours would prove nothing.
-            elif contract.ref_param not in item:
-                unsure = True
-        return ("unsure" if unsure else "absent"), {}
-
-
-def _likeness(
-    item: Mapping[str, Any], args: Mapping[str, Any], contract: Lookup
-) -> Literal["same", "similar", None]:
-    """How a lookup item compares with what was asked for. A service may hand a number back
-    as text, so those still count as the same. Values that are alike only when capitals and
-    number formats are ignored are "similar": maybe ours, maybe another action."""
-    likeness: Literal["same", "similar"] = "same"
-    for name in contract.identify:
-        theirs, ours = item.get(name), args.get(name)
-        as_number = name in contract.numbers or _is_number(theirs) or _is_number(ours)
-        ignore_case = name in contract.ignore_case
-        if canonical_value(theirs, as_number=as_number, ignore_case=ignore_case) != (
-            canonical_value(ours, as_number=as_number, ignore_case=ignore_case)
-        ):
-            likeness = "similar"
-            if canonical_value(theirs, as_number=True, ignore_case=True) != (
-                canonical_value(ours, as_number=True, ignore_case=True)
-            ):
-                return None
-    return likeness
-
-
-def _is_number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+                return answer
+        return Answer("stale")
