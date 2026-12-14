@@ -256,6 +256,13 @@ class Journal:
                 (session, action_id, status, now),
             )
 
+    def forget_shown(self, session: str, action_id: str) -> None:
+        """Undo mark_shown: the answer never reached the session."""
+        with self._tx() as conn:
+            conn.execute(
+                "DELETE FROM shown WHERE session = ? AND action_id = ?", (session, action_id)
+            )
+
     def shown_status(self, session: str, action_id: str) -> str | None:
         row = self._conn.execute(
             "SELECT status FROM shown WHERE session = ? AND action_id = ?", (session, action_id)

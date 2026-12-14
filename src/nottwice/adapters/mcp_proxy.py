@@ -2,14 +2,19 @@
 
     nottwice mcp-proxy --contracts contracts.toml -- <command that starts the server>
 
-The proxy lists the upstream server's tools unchanged, except that it hides the arguments the
-guard fills in itself: the key of Keyed tools, and the reference and expiry of Lookup tools.
-Calls to tools named in the contracts file go
-through the guard and return its receipt; other tools pass straight through.
+Calls to tools named in the contracts file go through the guard and return its receipt; other
+tools pass straight through. The proxy lists the upstream server's tools unchanged, except for
+the guarded ones: it hides the arguments the guard fills in itself (the key of Keyed tools,
+the reference and expiry of Lookup tools), and the output schema, because the answer is a
+receipt and not the tool's own output.
 
 How upstream results are read: a result marked as an error whose text starts with
 "rejected:" means nothing happened. Any other error, or no answer within the timeout, is
 an unknown outcome, which the guard settles as the tool's contract allows.
+
+A client that stops waiting does not stop the guard: the request runs to its end, and since
+the client never got the receipt, its next identical call is a retry. The proxy learns this
+from MCP's cancellation notice.
 
 Needs the optional extra: pip install "nottwice[mcp]".
 """
@@ -75,29 +80,33 @@ class McpTransport:
         return reply_from(result)
 
     async def _call(self, tool: str, args: dict[str, Any]) -> Any:
-        with anyio.fail_after(self.timeout):
+        # Shielded: a client that stops waiting must not cut off a request already on its
+        # way, or the journal never learns what happened.
+        with anyio.CancelScope(shield=True), anyio.fail_after(self.timeout):
             return await self.session.call_tool(tool, args)
 
 
-def hide_keys(tools: Sequence[Any], contracts: Mapping[str, Contract]) -> list[Any]:
-    shown = []
+def as_offered(tools: Sequence[Any], contracts: Mapping[str, Contract]) -> list[Any]:
+    """The upstream tools as the proxy lists them. A guarded tool loses the arguments the
+    guard fills in, and its output schema: a client checks an answer against that schema, and
+    would report a failure for a receipt, after the action had been carried out."""
+    offered = []
     for tool in tools:
         contract = contracts.get(tool.name)
-        owned: tuple[str | None, ...] = ()
-        if isinstance(contract, Keyed):
-            owned = (contract.key_param,)
-        elif isinstance(contract, Lookup):
-            owned = (contract.ref_param, contract.expiry_param)
-        names = [name for name in owned if name]
-        if names:
+        if contract is not None:
+            owned: tuple[str | None, ...] = ()
+            if isinstance(contract, Keyed):
+                owned = (contract.key_param,)
+            elif isinstance(contract, Lookup):
+                owned = (contract.ref_param, contract.expiry_param)
             schema = json.loads(json.dumps(tool.input_schema))
-            for name in names:
+            for name in filter(None, owned):
                 schema.get("properties", {}).pop(name, None)
                 if name in schema.get("required", []):
                     schema["required"].remove(name)
-            tool = tool.model_copy(update={"input_schema": schema})
-        shown.append(tool)
-    return shown
+            tool = tool.model_copy(update={"input_schema": schema, "output_schema": None})
+        offered.append(tool)
+    return offered
 
 
 def receipt_result(receipt: Receipt) -> types.CallToolResult:
@@ -152,7 +161,13 @@ async def _main(contracts_path: Path, command: list[str], journal_path: Path, sc
 
         def guarded(name: str, args: dict[str, Any]) -> Receipt:
             with lock:  # the journal is used by one call at a time
-                return guard.call(name, args, next(turns))
+                receipt = guard.call(name, args, next(turns))
+                try:
+                    anyio.from_thread.check_cancelled()
+                except BaseException:  # the client stopped waiting and will never see this
+                    guard.receipt_lost(receipt)
+                    raise
+                return receipt
 
         def recover() -> None:
             with lock:
@@ -162,7 +177,9 @@ async def _main(contracts_path: Path, command: list[str], journal_path: Path, sc
 
         async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
             listed = await upstream.list_tools(params=params)
-            return types.ListToolsResult(tools=hide_keys(listed.tools, contracts))
+            return types.ListToolsResult(
+                tools=as_offered(listed.tools, contracts), next_cursor=listed.next_cursor
+            )
 
         async def call_tool(ctx: Any, params: Any) -> Any:
             name, args = params.name, dict(params.arguments or {})

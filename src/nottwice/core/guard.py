@@ -163,6 +163,12 @@ class Guard:
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
 
+    def receipt_lost(self, receipt: Receipt) -> None:
+        """Say that the caller never got this receipt, for example because it stopped
+        waiting. The action stays as it is, and asking for it again counts as a retry."""
+        self.journal.forget_shown(self.session, receipt.action_id)
+        self.on_event("guard.receipt_lost", {"action_id": receipt.action_id})
+
     def resolve_by_person(self, action_id: str, happened: bool) -> Action:
         """Record a person's answer for an escalated action."""
         action = self.journal.get(action_id)

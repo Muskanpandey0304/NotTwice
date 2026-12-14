@@ -277,6 +277,8 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
 - A lookup that lags behind writes can also lead to a duplicate, unless it reports how recent it is (`as_of_field`).
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. Use one journal scope per task. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
+- The proxy passes on a server's tools only, not its resources or prompts.
+- The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.
 - The shop is simulated, and the results come from one local 7B model.
 
 ## Prior work

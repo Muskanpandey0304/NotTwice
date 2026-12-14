@@ -2,7 +2,8 @@
 
 A naive client retries a refund after an error. Talking to the shop directly, the customer
 is refunded twice. Through the proxy, the guard settles the lost reply itself and the
-refund happens once.
+refund happens once. The last tests put the proxy in front of an ordinary typed server,
+and have a client give up on a slow call.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pytest
 pytest.importorskip("mcp")
 
 import anyio
-from mcp import ClientSession, StdioServerParameters, stdio_client
+from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
@@ -67,3 +68,54 @@ def test_through_the_proxy_the_refund_happens_once(tmp_path: Path) -> None:
     assert json.loads(result["first"])["status"] == "done"
     assert result["refunded"] == "10.00"
     assert "idempotency_key" not in result["refund_args"]  # the guard owns keys
+
+
+async def _refund_through_proxy(
+    tmp_path: Path, delay: float, patience: list[float]
+) -> tuple[list[Any], dict[str, Any], str]:
+    """Put the proxy in front of the typed server and call `refund` once for each entry of
+    `patience`, the seconds the client waits for an answer. Returns the answers (None where
+    the client gave up), the tools as listed, and the server's log of refunds made."""
+    log, contracts = tmp_path / "refunds.txt", tmp_path / "contracts.toml"
+    contracts.write_text('[tools.refund]\nkind = "blind"\nidentify = ["order_id", "amount"]\n')
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            *("-m", "nottwice.cli", "mcp-proxy", "--contracts", str(contracts)),
+            *("--journal", str(tmp_path / "journal.db"), "--"),
+            *(sys.executable, str(ROOT / "tests" / "typed_server.py"), str(log), str(delay)),
+        ],
+    )
+    answers: list[Any] = []
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+        for seconds in patience:
+            try:
+                answers.append(
+                    await session.call_tool("refund", REFUND, read_timeout_seconds=seconds)
+                )
+            except MCPError:
+                answers.append(None)
+        answers.append(await session.call_tool("get_order", {"order_id": "1042"}))
+    return answers, tools, log.read_text()
+
+
+def test_a_guarded_call_to_a_typed_server_is_answered(tmp_path: Path) -> None:
+    (first, read), tools, log = anyio.run(_refund_through_proxy, tmp_path, 0.0, [30.0])
+    assert json.loads(_text(first))["status"] == "done"
+    assert log == "1042 10\n"
+    # A receipt is not the tool's own output, so the guarded tool must not promise that.
+    assert tools["refund"].output_schema is None
+    # Tools the guard does not handle pass through unchanged.
+    assert tools["get_order"].output_schema is not None
+    assert read.structured_content == {"order_id": "1042"}
+
+
+def test_a_client_that_gives_up_and_tries_again_refunds_once(tmp_path: Path) -> None:
+    (first, second, _), _, log = anyio.run(_refund_through_proxy, tmp_path, 1.5, [0.5, 30.0])
+    assert first is None
+    receipt = json.loads(_text(second))
+    assert receipt["status"] == "done"
+    assert receipt["occurrence"] == 1  # the same action, not a second one
+    assert log == "1042 10\n"
