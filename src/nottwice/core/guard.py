@@ -323,6 +323,12 @@ class Guard:
                 found, item = self._check(action, contract)
                 if found == "error":
                     return self._move(action, State.ESCALATED, detail="lookup failed")
+                if found == "stale":
+                    return self._move(
+                        action,
+                        State.ESCALATED,
+                        detail="the lookup cannot show that it is up to date",
+                    )
                 if found == "found":
                     action = self._move(action, State.DONE, result=item, detail="found by lookup")
                 elif not contract.may_resend:
@@ -345,18 +351,41 @@ class Guard:
 
     def _check(
         self, action: Action, contract: Lookup
-    ) -> tuple[Literal["found", "absent", "error"], dict[str, Any]]:
+    ) -> tuple[Literal["found", "absent", "stale", "error"], dict[str, Any]]:
+        """Look the action up once the settle time has passed. "absent" means not found in an
+        answer that may be trusted; "stale" means no answer was recent enough for that."""
         now = self.clock.now()
-        due = action.last_sent_at if action.last_sent_at is not None else now
-        due += contract.settle_seconds
+        sent = action.last_sent_at if action.last_sent_at is not None else now
+        due = sent + contract.settle_seconds
         if due > now:
             self.clock.sleep(due - now)
+        # The last moment the request could have taken effect.
+        ran_by = contract.expires_after if contract.expiry_param else contract.settle_seconds
+        cutoff = sent + ran_by + contract.clock_skew_seconds
         lookup_args = {name: action.args.get(name) for name in contract.lookup_args}
-        reply = self.transport.send(contract.lookup_tool, lookup_args)
-        if reply.status != "ok":
-            return "error", {}
+        behind = 0.0
+        for look in range(contract.max_looks):
+            if look:
+                self.clock.sleep(min(behind + 1.0, contract.settle_seconds))
+            reply = self.transport.send(contract.lookup_tool, lookup_args)
+            if reply.status != "ok":
+                return "error", {}
+            found, item = self._find(action, contract, reply.payload)
+            if found != "absent" or contract.as_of_field is None:
+                return found, item
+            as_of = reply.payload.get(contract.as_of_field)
+            if not isinstance(as_of, int | float):
+                break
+            behind = cutoff - as_of
+            if behind <= 0:
+                return "absent", {}
+        return "stale", {}
+
+    def _find(
+        self, action: Action, contract: Lookup, payload: Mapping[str, Any]
+    ) -> tuple[Literal["found", "absent", "error"], dict[str, Any]]:
         since = (action.first_sent_at or 0.0) - contract.clock_skew_seconds
-        items = reply.payload.get("items", [])
+        items = payload.get("items", [])
         unmarked = False
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):

@@ -11,6 +11,7 @@ S7 guard, proof only   S5, but a lookup that finds nothing asks a person, never 
 S8 guard, checked      S7, and the final status is checked against the journal
 S9 guard, expiry       S8, and tickets and emails carry a reference and an expiry, which
                        makes an empty lookup proof that it is safe to resend
+S10 guard, freshness   S9, and an empty lookup counts only if it says it is recent enough
 """
 
 from __future__ import annotations
@@ -69,6 +70,12 @@ EXPIRY_CONTRACTS: dict[str, Contract] = {
     for tool, contract in PROOF_ONLY_CONTRACTS.items()
 }
 
+# S10: the lookups also say up to what time they are complete.
+FRESH_CONTRACTS: dict[str, Contract] = {
+    tool: replace(contract, as_of_field="as_of") if isinstance(contract, Lookup) else contract
+    for tool, contract in EXPIRY_CONTRACTS.items()
+}
+
 Kind = Literal["plain", "retry", "keys", "guard"]
 Execute = Callable[[str, dict[str, Any], int], dict[str, Any]]
 EventSink = Callable[[str, dict[str, Any]], None]
@@ -85,6 +92,7 @@ class Strategy:
     proof_only: bool = False
     checks_report: bool = False
     expiry: bool = False
+    checks_freshness: bool = False
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -131,11 +139,24 @@ STRATEGIES: dict[str, Strategy] = {
             checks_report=True,
             expiry=True,
         ),
+        Strategy(
+            "S10",
+            "guard, checked freshness",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
+            expiry=True,
+            checks_freshness=True,
+        ),
     )
 }
 
 
 def _contracts_for(strategy: Strategy) -> dict[str, Contract]:
+    if strategy.checks_freshness:
+        return FRESH_CONTRACTS
     if strategy.expiry:
         return EXPIRY_CONTRACTS
     return PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS
@@ -144,7 +165,9 @@ def _contracts_for(strategy: Strategy) -> dict[str, Contract]:
 def format_reply(reply: NetReply) -> dict[str, Any]:
     """What a model sees from a plain API call."""
     if reply.status == "ok":
-        return {"status": "ok", **reply.payload}
+        # "as_of" is for the guard: a model sees the same replies under every strategy.
+        payload = {k: v for k, v in reply.payload.items() if k != "as_of"}
+        return {"status": "ok", **payload}
     if reply.status == "rejected":
         return {"status": "error", "error": "rejected", "message": reply.detail}
     if reply.status == "timeout":

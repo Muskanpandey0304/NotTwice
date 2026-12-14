@@ -1,0 +1,16 @@
+# Lookups that lag behind writes (F8), longer than the settle time, on the follow-up tasks.
+# The plan is in docs/FOLLOWUP.md, written before any model run.
+name = "stale"
+include_held_out = true
+strategies = ["S5", "S7", "S9", "S10"]
+faults = ["F8"]
+tasks = "followup"
+repeats = 2
+seed = 11
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192

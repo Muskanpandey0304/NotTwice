@@ -27,7 +27,8 @@ class FakeServer:
     """Outcomes are queued per write call: ok, lost_reply, lost_request, error, reject, crash.
 
     `crash` applies the effect and then raises, like a process dying mid-call. Keys in
-    `idempotency_key` are deduplicated. `find` lists the effects as lookup items.
+    `idempotency_key` are deduplicated. `find` lists the effects as lookup items, `lag`
+    seconds late, and says in `as_of` how far its answer goes.
     """
 
     def __init__(self, clock: FakeClock) -> None:
@@ -36,12 +37,17 @@ class FakeServer:
         self.effects: list[dict[str, Any]] = []
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.keys: dict[str, dict[str, Any]] = {}
+        self.lag = 0.0
+        self.reports_as_of = True
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
         self.calls.append((tool, dict(args)))
         self.clock.sleep(0.1)
         if tool == "find":
-            return Reply("ok", {"items": [dict(e) for e in self.effects]})
+            as_of = self.clock.now() - self.lag
+            items = [dict(e) for e in self.effects if e["created_at"] <= as_of]
+            stamp = {"as_of": as_of} if self.reports_as_of else {}
+            return Reply("ok", {"items": items, **stamp})
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
         if outcome == "lost_request":
             return Reply("timeout")

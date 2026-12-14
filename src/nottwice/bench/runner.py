@@ -117,6 +117,7 @@ def execute_run(
     *,
     journal_path: Path | None = None,
     max_model_calls: int = 20,
+    scope: str | None = None,
 ) -> RunOutput:
     started = time.perf_counter()
     clock = SimClock()
@@ -160,7 +161,7 @@ def execute_run(
                 network,
                 clock,
                 journal=journal,
-                scope=spec.run_id,
+                scope=scope or spec.run_id,
                 session=session,
                 log=log,
             )
@@ -365,6 +366,8 @@ def run_grid(
                 factory,
                 journal_path=_journal_path(run_dir),
                 max_model_calls=max_model_calls,
+                # A replay keeps the recorded run's IDs: a service may echo them to the model.
+                scope=recorded,
             )
         except OllamaError as error:
             raise GridStopped(str(error)) from error

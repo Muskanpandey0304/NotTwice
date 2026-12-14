@@ -54,7 +54,7 @@ All lab parts share one simulated clock. Every part appends to one event log per
 
 1. The runner loads a task, a fault plan, a strategy, a model and a seed.
 2. The agent (a local model, or a script in tests) reads the task and calls tools.
-3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S9 it is the guard.
+3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S10 it is the guard.
 4. The guard writes the intended action to its journal, then sends the request over the simulated network.
 5. The fault injector decides, from the seed, whether the request arrives, when it takes effect, and whether the reply comes back.
 6. The shop applies real effects and writes each one to the ledger. Only the grader reads the ledger.
@@ -95,7 +95,7 @@ nottwice/
 │   ├── bench/
 │   │   ├── tasks/            # dev.toml (19), heldout.toml (5), followup.toml (8)
 │   │   ├── task.py           # loading tasks
-│   │   ├── strategies.py     # S0 to S9, the lab's contracts, the harness
+│   │   ├── strategies.py     # S0 to S10, the lab's contracts, the harness
 │   │   ├── grader.py
 │   │   ├── runner.py         # one run; resumable grids; recordings
 │   │   ├── experiments.py    # experiment configs
@@ -119,7 +119,7 @@ Each guarded tool declares what it allows. This is the most important input: the
 | Contract | Meaning | Lab examples | When the outcome is unknown, the guard... |
 |---|---|---|---|
 | `Keyed` | The server ignores a repeated request ID | refund, add credit | retries with the same ID, with backoff, up to 6 sends; then escalates. A later call for the same action earns a fresh try, because resending with the same key is always safe. |
-| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time* and looks it up. Found means done. Not found goes to a person, or is resent once if the contract says `on_not_found="resend"` ([ADR 0007](adr/0007-resend-only-with-proof.md)). If the contract names a reference and an expiry that the service enforces, not found is proof and it is resent ([ADR 0010](adr/0010-resend-after-an-expiry.md)) |
+| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time* and looks it up. Found means done. Not found goes to a person, or is resent once if the contract says `on_not_found="resend"` ([ADR 0007](adr/0007-resend-only-with-proof.md)). If the contract names a reference and an expiry that the service enforces, not found is proof and it is resent ([ADR 0010](adr/0010-resend-after-an-expiry.md)). If the lookup says how recent it is, an empty answer counts only when it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) |
 | `Blind` | No ID and no lookup | send SMS | does not resend; asks a person |
 | `Natural` | Doing it again changes nothing | set delivery address, cancel order | retries like `Keyed` |
 
@@ -391,6 +391,7 @@ One static HTML page (`nottwice inspector`), with no server and no extra package
 | S7 | NotTwice, proof-only resend | S5, but an empty lookup goes to a person. S0 to S6 are run with lookup contracts that resend once |
 | S8 | NotTwice, checked report | S7, and the final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) |
 | S9 | NotTwice, expiry and reference | S8, with tickets and emails carrying a reference and a 30 s expiry the shop enforces ([ADR 0010](adr/0010-resend-after-an-expiry.md)) |
+| S10 | NotTwice, checked freshness | S9, and an empty lookup older than the request's expiry is read again, then left to a person ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) |
 
 S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the journal, lookups and escalation add beyond keys.
 
@@ -399,7 +400,7 @@ S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the jou
 | Layer | What it checks |
 |---|---|
 | Unit | canonical forms, each contract, the occurrence rule, the journal, the shop, every fault, the grader, the statistics |
-| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5 to S9. Invariants: S7 and S8 never resend to a `Lookup` tool; S8 and S9 never end as done or not done while an action is unresolved; S9 duplicates a `Lookup` tool only on double delivery or a lookup that lags past the settle time; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
+| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5 to S10. Invariants: S7 and S8 never resend to a `Lookup` tool; S8 and S9 never end as done or not done while an action is unresolved; S9 duplicates a `Lookup` tool only on double delivery or a lookup that lags past the settle time, and S10 only on double delivery; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
 | Crash points | every development task, every crash point, both scripted agents: S5 never causes harm and leaves every action settled; a file journal is reopened after the crash |
 | Golden grid | the full scripted grid on development tasks and faults (about 2,000 runs); outcome counts are stored and CI fails if any change |
 | Import boundary | `core` imports only the standard library and itself; `sim` imports nothing from `core`, `agent` or `bench` |
@@ -442,11 +443,12 @@ All model runs use local models through Ollama. No paid API is used.
 | D18 | The final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) | a model can report "done" after a receipt said `needs_human` | a claim that happens to be right is also turned into a question |
 | D19 | MCP tool hints only suggest contracts; a draft starts every write as `Blind` ([ADR 0009](adr/0009-hints-suggest-never-decide.md)) | the specification says hints are untrusted | a person has to loosen each tool |
 | D20 | A `Lookup` tool may carry a reference and an enforced expiry ([ADR 0010](adr/0010-resend-after-an-expiry.md)) | after the expiry an empty lookup is proof, so a lost request needs no person | needs the service's help, and lookups that are not stale |
+| D21 | An empty lookup counts only if it says it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) | a lagging lookup looks the same as "it never happened" | the service must report the time; the guard waits longer |
 
 ## 11. Known limits
 
 - The guard is only as safe as the tool contract. After an unknown outcome, `Blind` tools need a person. We report how often that happens.
-- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). A `Lookup` tool that allows a resend relies on the declared settle time; when real delays exceed it (F3 tails, F8, F9), duplicates can still happen, and the lab measures how often. The default does not resend.
+- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). A `Lookup` tool that allows a resend relies on the declared settle time; when real delays exceed it (F3 tails, F8, F9), duplicates can still happen, and the lab measures how often. The default does not resend. Lookup lag (F8) is caught when the lookup reports how recent it is (`as_of_field`).
 - No client-side guard stops the network delivering a request twice to a tool without keys (F5). Only the server can.
 - In one study, duplicates were about two-thirds of harmful recoveries. The rest, such as wrong first-time writes and deletions, are out of scope (Trofimov and Novikov, 2026).
 - The shop is simulated. Its faults follow common failure types; they are not measured from a real system.

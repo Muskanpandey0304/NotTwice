@@ -169,3 +169,11 @@ def test_the_shop_refuses_an_expired_request_and_returns_the_reference() -> None
     assert len(ledger.effects) == 1
     listed = shop.handle("list_sent_emails", {"customer_id": "C1"}, "q3")
     assert [item["reference"] for item in listed.payload["items"]] == ["a1"]
+
+
+def test_a_lookup_says_how_far_its_answer_goes() -> None:
+    clock = SimClock()
+    shop = Shop({"customers": [{"id": "C1"}]}, clock, Ledger(), read_lag=90.0)
+    clock.sleep(100.0)
+    listed = shop.handle("find_tickets", {"customer_id": "C1"}, "q1")
+    assert listed.payload["as_of"] == 10.0

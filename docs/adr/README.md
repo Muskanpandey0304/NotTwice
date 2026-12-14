@@ -14,3 +14,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0008](0008-check-the-final-status.md) | Check the agent's final status against the journal (D18) | accepted |
 | [0009](0009-hints-suggest-never-decide.md) | MCP tool hints suggest contracts and never decide them (D19) | accepted |
 | [0010](0010-resend-after-an-expiry.md) | Resend after an empty lookup when the service enforces an expiry (D20) | accepted |
+| [0011](0011-trust-only-a-recent-empty-lookup.md) | Trust an empty lookup only if it says it is recent enough (D21) | accepted |

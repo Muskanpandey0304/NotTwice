@@ -101,3 +101,30 @@ The expectations held. In the follow-up every planned fault fired: the shop refu
 redeliveries and the guard resent all 16 lost requests. In experiment A the questions left are
 about SMS (16 runs) and one keyed refund or credit, not about tickets or emails. These numbers
 depend on the service enforcing the expiry, and S9 was not run with a model under stale lookups.
+
+## Fourth test: stale lookups
+
+Written on 2026-12-14, before any model run of these tasks under F8. The model tests so far left
+out F8, where lookups lag 90 s behind writes, longer than the 60 s settle time. S10 is S9 plus
+one check: the lookup says up to what time it is complete, and an empty answer that is older than
+the request's expiry is read again, at most twice more, and then left to a person.
+`experiments/stale.toml`: S5, S7, S9 and S10, fault F8, the 8 follow-up tasks, 2 repeats (64 runs).
+
+Expectations: S5 and S9 duplicate; S7 asks a person; S10 finds the action on a second look, with
+no duplicate and no question. The fake shop reports the time truthfully, so this follows from the
+design; the run checks it with a model. Replaying the S9 runs of the earlier tests as S10 gives
+the same outcomes, effects and model calls in all 286, so the check acts only on stale answers.
+
+### Results of the fourth test
+
+All 64 runs finished, with no run errors. Full tables: [results/stale/summary.md](../results/stale/summary.md).
+
+| 16 runs each | S5 | S7 | S9 | S10 |
+|---|---|---|---|---|
+| Duplicates | 16 | 0 | 16 | 0 |
+| Asked a person | 0 | 9 | 0 | 0 |
+| Exactly once | 0 | 7 | 0 | 16 |
+
+The expectations held. The fault fired in all 64 runs. S10 read the lookup twice in all of its
+16 runs and resent nothing; S5 and S9 read once and resent. In S7's 7 "exactly once" runs the
+model said "done" after `needs_human` and happened to be right.

@@ -309,13 +309,13 @@ EXPIRY_TICKET = replace(
 )
 
 
-def expiry_guard() -> tuple[Guard, FakeServer, FakeClock]:
+def expiry_guard(contract: Lookup = EXPIRY_TICKET) -> tuple[Guard, FakeServer, FakeClock]:
     clock = FakeClock()
     server = FakeServer(clock)
     guard = Guard(
         journal=Journal(),
         transport=server,
-        contracts={"ticket": EXPIRY_TICKET},
+        contracts={"ticket": contract},
         clock=clock,
         scope="run1",
         session="s0",
@@ -364,3 +364,54 @@ def test_a_service_that_returns_no_reference_is_not_trusted() -> None:
 def test_the_expiry_must_fall_before_the_lookup(expires_after: float) -> None:
     with pytest.raises(ValueError, match="expires_after"):
         replace(TICKET_CONTRACT, expiry_param="valid_until", expires_after=expires_after)
+
+
+# ---- freshness: an empty answer counts only if it is recent enough ---------------------------
+
+FRESH_TICKET = replace(EXPIRY_TICKET, as_of_field="as_of")
+
+
+def test_a_stale_lookup_is_trusted_without_a_freshness_field_and_duplicates() -> None:
+    guard, server, _ = expiry_guard()
+    server.lag = 60.0  # longer than the settle time
+    server.outcomes = ["lost_reply"]
+    guard.call("ticket", TICKET)
+    assert len(server.effects) == 2
+
+
+def test_a_stale_lookup_is_read_again_before_anything_is_resent() -> None:
+    guard, server, _ = expiry_guard(FRESH_TICKET)
+    server.lag = 60.0
+    server.outcomes = ["lost_reply"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "done"
+    assert len(server.effects) == 1
+    assert server.sends("find") == 2
+
+
+def test_a_lookup_that_never_catches_up_goes_to_a_person() -> None:
+    guard, server, _ = expiry_guard(FRESH_TICKET)
+    server.lag = 1_000_000.0
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "needs_human"
+    assert server.sends("ticket") == 1
+    assert server.sends("find") == FRESH_TICKET.max_looks
+
+
+def test_a_recent_empty_lookup_is_resent_at_once() -> None:
+    guard, server, _ = expiry_guard(FRESH_TICKET)
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "done"
+    assert server.sends("ticket") == 2
+    assert server.sends("find") == 1
+
+
+def test_a_lookup_that_does_not_say_how_recent_it_is_goes_to_a_person() -> None:
+    guard, server, _ = expiry_guard(FRESH_TICKET)
+    server.reports_as_of = False
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "needs_human"
+    assert server.sends("ticket") == 1

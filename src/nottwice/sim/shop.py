@@ -9,6 +9,7 @@ The shop behaves like a reasonable real server:
 - Read tools can lag behind writes by `read_lag` seconds (stale lookups).
 - create_ticket and send_email accept a `reference`, which is stored and returned by
   lookups, and a `valid_until` time, after which the request is refused.
+- find_tickets and list_sent_emails say in `as_of` up to what time their answer is complete.
 
 Every real effect is written to the ledger. Natural tools (set_address, cancel_order)
 record an effect only when they actually change something.
@@ -245,9 +246,9 @@ class Shop:
         if tool == "get_customer":
             balance = self.customers[customer_id].balance_cents
             return {"customer": {"customer_id": customer_id, "balance": money(balance)}}
-        if tool == "find_tickets":
-            return {"items": self._visible("ticket", customer_id)}
-        return {"items": self._visible("email", customer_id)}
+        kind = "ticket" if tool == "find_tickets" else "email"
+        as_of = self.clock.now() - self.read_lag
+        return {"items": self._visible(kind, customer_id), "as_of": as_of}
 
     # ---- writes --------------------------------------------------------------------------
 

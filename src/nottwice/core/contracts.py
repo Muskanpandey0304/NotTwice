@@ -24,6 +24,11 @@ A Lookup tool can make "not found" into proof, if the service cooperates:
   after sending, which is after the deadline, then settles the question: found means done,
   and not found is safe to resend. `settle_seconds - expires_after` must cover clock skew
   and the delay before a write shows up in lookups.
+- `as_of_field`: the lookup reply says, in this field, up to what time (on the guard's clock)
+  it is complete. An empty answer then counts only if it is newer than the last moment the
+  request could have run. An older one is read again, up to `max_looks` times in all, and
+  after that a person decides. Without this field the guard has to trust that lookups are
+  never later than the settle time.
 """
 
 from __future__ import annotations
@@ -55,6 +60,8 @@ class Lookup:
     ref_param: str | None = None
     expiry_param: str | None = None
     expires_after: float = 0.0
+    as_of_field: str | None = None
+    max_looks: int = 3
 
     kind = "lookup"
 
@@ -65,6 +72,8 @@ class Lookup:
             raise ValueError(f"on_not_found must be 'ask' or 'resend', not {self.on_not_found!r}")
         if self.expiry_param and not 0 < self.expires_after < self.settle_seconds:
             raise ValueError("expires_after must be above 0 and below settle_seconds")
+        if self.max_looks < 1:
+            raise ValueError("max_looks must be at least 1")
 
     @property
     def may_resend(self) -> bool:

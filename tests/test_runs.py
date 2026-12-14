@@ -157,3 +157,18 @@ def test_replaying_as_a_checked_report_corrects_a_false_done(
     assert (by_strategy["S7"]["claim"], by_strategy["S7"]["outcome"]) == ("done", "missed")
     assert by_strategy["S8"]["claim"] == "needs_human"
     assert by_strategy["S8"]["flags"] == []
+
+
+def test_a_replay_keeps_the_ids_that_the_model_was_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With references, a receipt carries an ID built from the recorded run's own."""
+    monkeypatch.setattr(runner, "OllamaModel", AlwaysSaysDone)
+    spec = RunSpec("ticket-single", "F1", "S9", ModelSpec("ollama", "fake"), 1, 0)
+    source, out = tmp_path / "recorded", tmp_path / "replayed"
+    run_grid([spec], TASKS, source, progress=lambda _line: None)
+
+    argv = ["replay-as", str(source), "--strategy", "S9", "--as", "S10", "--out", str(out)]
+    assert main(argv) == 0
+    by_strategy = {row["strategy"]: row for row in read_rows(out / "runs.jsonl")}
+    assert by_strategy["S10"]["outcome"] == by_strategy["S9"]["outcome"] == "exactly_once"

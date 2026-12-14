@@ -16,6 +16,7 @@ on_not_found = "ask"  # the default; "resend" only if late requests cannot run
 # ref_param = "reference"
 # expiry_param = "valid_until"
 # expires_after = 30
+# as_of_field = "as_of"  # the lookup reply says up to what time it is complete
 
 [tools.send_sms]
 kind = "blind"
@@ -50,6 +51,8 @@ def contract_from(name: str, raw: dict[str, Any]) -> Contract:
             ref_param=raw.get("ref_param"),
             expiry_param=raw.get("expiry_param"),
             expires_after=float(raw.get("expires_after", 0.0)),
+            as_of_field=raw.get("as_of_field"),
+            max_looks=int(raw.get("max_looks", 3)),
         )
     if kind == "blind":
         return Blind(identify)

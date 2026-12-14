@@ -46,9 +46,9 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What's inside
 
-- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. If a service stores the guard's reference and refuses late requests, an empty lookup becomes proof and the guard resends. A crash in the middle is recovered from the journal.
+- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. If a service stores the guard's reference and refuses late requests, an empty lookup becomes proof and the guard resends. If the lookup also says how recent it is, an old answer is not trusted. A crash in the middle is recovered from the journal.
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 10 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 11 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
@@ -152,10 +152,28 @@ S7 asks about a lost request because it cannot tell it from a late one. S9 can, 
 
 - **These numbers assume the service does both.** The simulated shop does, exactly as described, so a high score was expected. The run checks that the mechanism works with a real model; it says nothing about how many real services support it.
 - On the first test's tasks S9 is safe wherever S5 was, and also in the 3 runs S5 duplicated; a difference that small is not significant (p = 0.25). The remaining harm is wrong actions the model chose.
-- Its proof is only as good as the lookup. Where writes show up in lookups later than the settle time, S9 resends and duplicates, while S7 asks: the scripted agents below show 9% duplicates against 5%.
+- Its proof is only as good as the lookup. Where writes show up in lookups later than the settle time, S9 resends and duplicates, while S7 asks. [The next step](#a-lookup-that-lags) fixes that.
 - A service that accepts an idempotency key needs none of this; declare the tool `Keyed`.
 
 Full tables: [follow-up](results/followup-s9/summary.md), [first test](results/main-s9/summary.md).
+
+### A lookup that lags
+
+S10 is S9 plus one check: the lookup says up to what time its answer is complete, and an empty answer older than the request's expiry is not trusted. The guard waits and reads again, and if no answer is recent enough it asks a person ([ADR 0011](docs/adr/0011-trust-only-a-recent-empty-lookup.md)). It was tested under stale lookups (F8, writes show up 90 s late) on the 8 follow-up tasks, 16 runs per strategy.
+
+| Strategy | Duplicate | Asked a person | Exactly once |
+|---|---|---|---|
+| S5 resend once | 100% | 0% | 0% |
+| S7 ask a person | 0% | 56% | 44% |
+| S9 expiry and reference | 100% | 0% | 0% |
+| **S10 checked freshness** | **0%** | **0%** | **100%** |
+
+- In all 16 runs S10 read twice: the first answer was too old to count, and the second showed the action.
+- S7's "exactly once" runs are ones where the model said "done" although the guard had said `needs_human`, and happened to be right. The status check would turn them into questions.
+- The simulated shop reports its lag truthfully, so this follows from the design. A service that states a newer time than it has read is still trusted, and can still be duplicated.
+- Replaying the S9 runs of the earlier tests as S10 gave the same outcomes, effects and model calls in all 286, so the check acts only on stale answers.
+
+Full tables: [results](results/stale/summary.md).
 
 ### What it costs
 
@@ -178,10 +196,11 @@ These come from a deterministic scripted agent that retries after any unclear re
 | **S5 guard, full** | **83%** | **90%** | **10%** | 7% | **0%** |
 | S7 guard, proof-only resend | 77% | 89% | 5% | 18% | 2% |
 | S9 guard, expiry and reference | 84% | 91% | 9% | 7% | 0% |
+| S10 guard, checked freshness | 88% | 95% | 5% | 7% | 0% |
 
 \*Safe = exactly once, or correctly asked a person when nobody could tell what happened.
 
-S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. S9 trusts the lookup again, so stale lookups duplicate it and it does worse than S7 there. Regenerate this table with `nottwice grid`; CI fails if any count changes.
+S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. S9 trusts the lookup again, so stale lookups duplicate it and it does worse than S7 there. S10 checks how recent the answer is, which leaves only double delivery. Regenerate this table with `nottwice grid`; CI fails if any count changes.
 
 ## Quick start
 
@@ -220,7 +239,7 @@ report = tools.report("done")  # what the agent claims when it finishes
 print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
-When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own.
+When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
 
 Or with any MCP server, with no change to the client or the server (`uv sync --extra mcp`):
 
@@ -256,6 +275,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
+- A lookup that lags behind writes can also lead to a duplicate, unless it reports how recent it is (`as_of_field`).
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. Use one journal scope per task. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The shop is simulated, and the results come from one local 7B model.
 
