@@ -1,0 +1,3 @@
+model,strategy,runs,exactly_once_rate,exactly_once_low,exactly_once_high,safe_rate,safe_low,safe_high,harm_rate,harm_low,harm_high,duplicate_rate,duplicate_low,duplicate_high,missed_rate,missed_low,missed_high,escalated_rate,escalated_low,escalated_high,blocked_repeat_rate,blocked_repeat_low,blocked_repeat_high,no_finish_rate,no_finish_low,no_finish_high
+qwen2.5:7b@t0.5,S5,190,0.8368,0.7777,0.8826,0.9211,0.8738,0.9516,0.0737,0.0444,0.1199,0.0158,0.0054,0.0454,0.0000,0.0000,0.0198,0.0895,0.0566,0.1386,0.0000,0.0000,0.0198,0.0000,0.0000,0.0198
+qwen2.5:7b@t0.5,S7,190,0.7842,0.7204,0.8368,0.8842,0.8309,0.9223,0.0632,0.0365,0.1071,0.0000,0.0000,0.0198,0.0053,0.0009,0.0292,0.1526,0.1084,0.2106,0.0105,0.0029,0.0376,0.0000,0.0000,0.0198

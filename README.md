@@ -7,7 +7,7 @@
 
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
-**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often.
+**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often. On the 950-run test's tasks, the changed guard had no duplicates and was safe in 88% of runs, against 92% before.
 
 ## The problem
 
@@ -109,9 +109,18 @@ That failure led to one change, S7: when a lookup finds nothing, the guard asks 
 | **S7 ask a person** | 83% | 5% | **0%** | 68% | 27% |
 
 - Duplicates fell from 21 of 96 runs to none, and under F9 from 16 of 16 to none.
-- The price is more questions and less finished alone. 11 of the 26 questions were not needed: the request really had been lost. S7 also once held back a wanted second ticket after asking about the first.
+- The price is more questions and less finished alone. 11 of the 26 questions were not needed: the request really had been lost. With the scripted agents, S7 can also hold back a wanted second ticket while it is still asking about the first; the model did not hit this.
 - All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done". The guard cannot control what the model says.
 - The difference in safe rate is not significant (p = 0.51). These tasks cannot be compared with the tables above, and the faults leave out double delivery, which can still cause a duplicate.
+
+**On the first test's tasks.** S7 was then run on the 19 tasks, faults, repeats and seed of the 950-run test (190 runs), paired with the S5 runs recorded there.
+
+| Strategy | Safe | Harm | Duplicate | Exactly once | Asked a person |
+|---|---|---|---|---|---|
+| S5 resend once | 92% | 7% | 2% | 84% | 9% |
+| **S7 ask a person** | 88% | 6% | **0%** | 78% | 15% |
+
+The three duplicates went away. All 10 runs that stopped being safe were lost requests (F1), where S5's resend had worked and S7 asked instead; in one of them the model still reported "done". The difference in safe rate is not significant (p = 0.092). So S7 is the choice when a duplicate costs more than a question, and `on_not_found="resend"` is there for when it does not. [Full tables](results/main-s7/summary.md).
 
 ### What it costs
 

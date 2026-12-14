@@ -1,0 +1,16 @@
+# Experiment A's tasks, faults, repeats and seed, adding S7 (no resend after an empty lookup).
+# The plan is in docs/FOLLOWUP.md. The S5 rows of results/main are copied into
+# results/main-s7/runs.jsonl first, so only S7 is run and the two are paired.
+name = "main-s7"
+strategies = ["S5", "S7"]
+faults = ["F0", "F1", "F2", "F3", "F4"]
+tasks = "dev"
+repeats = 2
+seed = 1
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192
