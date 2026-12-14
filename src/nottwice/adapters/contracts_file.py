@@ -12,6 +12,10 @@ lookup_tool = "find_tickets"
 lookup_args = ["customer_id"]
 settle_seconds = 60
 on_not_found = "ask"  # the default; "resend" only if late requests cannot run
+# Only if the service supports them (see contracts.py):
+# ref_param = "reference"
+# expiry_param = "valid_until"
+# expires_after = 30
 
 [tools.send_sms]
 kind = "blind"
@@ -43,6 +47,9 @@ def contract_from(name: str, raw: dict[str, Any]) -> Contract:
             time_field=str(raw.get("time_field", "created_at")),
             clock_skew_seconds=float(raw.get("clock_skew_seconds", 0.0)),
             on_not_found=raw.get("on_not_found", "ask"),
+            ref_param=raw.get("ref_param"),
+            expiry_param=raw.get("expiry_param"),
+            expires_after=float(raw.get("expires_after", 0.0)),
         )
     if kind == "blind":
         return Blind(identify)

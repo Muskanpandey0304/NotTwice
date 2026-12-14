@@ -7,7 +7,7 @@
 
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
-**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often. On the 950-run test's tasks, the changed guard had no duplicates and was safe in 88% of runs, against 92% before.
+**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often. On the 950-run test's tasks, the changed guard had no duplicates and was safe in 88% of runs, against 92% before; where the service can also [enforce an expiry](#when-the-service-helps-expiry-and-reference), 94%.
 
 ## The problem
 
@@ -46,9 +46,9 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What's inside
 
-- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. A crash in the middle is recovered from the journal.
+- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. If a service stores the guard's reference and refuses late requests, an empty lookup becomes proof and the guard resends. A crash in the middle is recovered from the journal.
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 9 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 10 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
@@ -138,6 +138,25 @@ The harm left in S7 was the model's last sentence: "done", after a receipt had s
 
 Full tables: [follow-up](results/followup-s8/summary.md), [first test](results/main-s8/summary.md).
 
+### When the service helps: expiry and reference
+
+S7 asks about a lost request because it cannot tell it from a late one. S9 can, if the service does two things: store a reference the guard sends, so a lookup finds exactly this ticket or email, and refuse a request that arrives after its expiry. A lookup made after the expiry that finds nothing is then proof, and the guard resends ([ADR 0010](docs/adr/0010-resend-after-an-expiry.md)).
+
+| Run | Strategy | Safe | Harm | Duplicate | Exactly once | Asked a person |
+|---|---|---|---|---|---|---|
+| Follow-up, 96 runs | S8 | 83% | 0% | 0% | 61% | 39% |
+| Follow-up, 96 runs | **S9** | 100% | 0% | 0% | 100% | 0% |
+| First test, 190 runs | S5 | 92% | 7% | 2% | 84% | 9% |
+| First test, 190 runs | S8 | 88% | 6% | 0% | 78% | 16% |
+| First test, 190 runs | **S9** | **94%** | 6% | **0%** | 85% | 9% |
+
+- **These numbers assume the service does both.** The simulated shop does, exactly as described, so a high score was expected. The run checks that the mechanism works with a real model; it says nothing about how many real services support it.
+- On the first test's tasks S9 is safe wherever S5 was, and also in the 3 runs S5 duplicated; a difference that small is not significant (p = 0.25). The remaining harm is wrong actions the model chose.
+- Its proof is only as good as the lookup. Where writes show up in lookups later than the settle time, S9 resends and duplicates, while S7 asks: the scripted agents below show 9% duplicates against 5%.
+- A service that accepts an idempotency key needs none of this; declare the tool `Keyed`.
+
+Full tables: [follow-up](results/followup-s9/summary.md), [first test](results/main-s9/summary.md).
+
 ### What it costs
 
 After an unclear outcome on a tool with no key and no lookup (SMS here), S5 asked a person in 16 of 16 runs and never sent twice. Blind retries, the one strategy that never asks, sent twice in 12 of the same 16.
@@ -158,10 +177,11 @@ These come from a deterministic scripted agent that retries after any unclear re
 | S4 guard, content identity | 70% | 77% | 9% | 7% | 14% |
 | **S5 guard, full** | **83%** | **90%** | **10%** | 7% | **0%** |
 | S7 guard, proof-only resend | 77% | 89% | 5% | 18% | 2% |
+| S9 guard, expiry and reference | 84% | 91% | 9% | 7% | 0% |
 
 \*Safe = exactly once, or correctly asked a person when nobody could tell what happened.
 
-S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. Regenerate this table with `nottwice grid`; CI fails if any count changes.
+S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. S9 trusts the lookup again, so stale lookups duplicate it and it does worse than S7 there. Regenerate this table with `nottwice grid`; CI fails if any count changes.
 
 ## Quick start
 
@@ -200,13 +220,21 @@ report = tools.report("done")  # what the agent claims when it finishes
 print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
-When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract.
+When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own.
 
 Or with any MCP server, with no change to the client or the server (`uv sync --extra mcp`):
 
 ```
 uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command that starts the MCP server>
 ```
+
+To start a contracts file for a server you have not described yet:
+
+```
+uv run nottwice suggest-contracts --out contracts.toml -- <command that starts the MCP server>
+```
+
+It reads the server's tool list and calls no tool. Every tool that may change something starts as `blind`, which is never resent. What the server's MCP hints (`idempotentHint` and so on) or argument names suggest is written as a comment for you to check: the MCP specification says hints cannot be trusted, so they never decide.
 
 ## How it's tested
 

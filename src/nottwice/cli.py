@@ -264,6 +264,29 @@ def cmd_mcp_shop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_suggest_contracts(args: argparse.Namespace) -> int:
+    from nottwice.adapters.mcp_proxy import list_server_tools
+    from nottwice.adapters.suggest import suggest_contracts
+
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("give the command that starts the MCP server after --", file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else None
+    if out and out.exists():
+        print(f"{out} already exists; not overwriting it", file=sys.stderr)
+        return 2
+    draft = suggest_contracts(list_server_tools(command))
+    if out:
+        out.write_text(draft, encoding="utf-8")
+        print(f"wrote {out}; check every line before using it")
+    else:
+        print(draft, end="")
+    return 0
+
+
 def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_proxy import serve
 
@@ -359,6 +382,14 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp-proxy", help="put the guard in front of an MCP server (needs [mcp])"
     )
     proxy.add_argument("--contracts", required=True, help="TOML file of tool contracts")
+    suggest = sub.add_parser(
+        "suggest-contracts", help="draft contracts from an MCP server's tools (needs [mcp])"
+    )
+    suggest.add_argument("--out", help="write the draft here instead of printing it")
+    suggest.add_argument(
+        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
+    )
+    suggest.set_defaults(func=cmd_suggest_contracts)
     proxy.add_argument("--journal", default="nottwice.db")
     proxy.add_argument(
         "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"

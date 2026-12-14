@@ -12,3 +12,5 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0006](0006-pilot-prompt-and-receipt-wording.md) | Prompt, reminder and receipt wording from the pilot (D16) | accepted |
 | [0007](0007-resend-only-with-proof.md) | An empty lookup goes to a person unless the contract allows a resend (D17) | accepted |
 | [0008](0008-check-the-final-status.md) | Check the agent's final status against the journal (D18) | accepted |
+| [0009](0009-hints-suggest-never-decide.md) | MCP tool hints suggest contracts and never decide them (D19) | accepted |
+| [0010](0010-resend-after-an-expiry.md) | Resend after an empty lookup when the service enforces an expiry (D20) | accepted |

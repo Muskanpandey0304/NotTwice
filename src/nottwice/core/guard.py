@@ -103,8 +103,13 @@ class Guard:
         contract = self.contracts[tool]
         args = dict(args)
         model_key = args.pop(self.model_key_param, None)
+        # The guard, not the caller, owns keys, references and deadlines.
         if isinstance(contract, Keyed):
-            args.pop(contract.key_param, None)  # the guard, not the caller, owns keys
+            args.pop(contract.key_param, None)
+        if isinstance(contract, Lookup):
+            for name in (contract.ref_param, contract.expiry_param):
+                if name:
+                    args.pop(name, None)
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
 
@@ -285,6 +290,13 @@ class Guard:
         args = dict(action.args)
         if isinstance(contract, Keyed) and action.idem_key:
             args[contract.key_param] = action.idem_key
+        if isinstance(contract, Lookup):
+            if contract.ref_param:
+                args[contract.ref_param] = action.action_id
+            if contract.expiry_param:
+                sent = action.last_sent_at
+                sent = self.clock.now() if sent is None else sent
+                args[contract.expiry_param] = sent + contract.expires_after
         reply = self.transport.send(action.tool, args)
         if reply.status == "ok":
             return self._move(action, State.DONE, result=reply.payload, detail="")
@@ -313,7 +325,7 @@ class Guard:
                     return self._move(action, State.ESCALATED, detail="lookup failed")
                 if found == "found":
                     action = self._move(action, State.DONE, result=item, detail="found by lookup")
-                elif contract.on_not_found == "ask":
+                elif not contract.may_resend:
                     return self._move(
                         action,
                         State.ESCALATED,
@@ -345,14 +357,22 @@ class Guard:
             return "error", {}
         since = (action.first_sent_at or 0.0) - contract.clock_skew_seconds
         items = reply.payload.get("items", [])
+        unmarked = False
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
                 continue
+            if contract.ref_param and item.get(contract.ref_param) == action.action_id:
+                return "found", item
             same = all(
                 canonical_value(item.get(name)) == canonical_value(action.args.get(name))
                 for name in contract.identify
             )
             stamp = item.get(contract.time_field)
-            if same and isinstance(stamp, int | float) and stamp >= since:
+            if not (same and isinstance(stamp, int | float) and stamp >= since):
+                continue
+            if contract.ref_param is None:
                 return "found", item
-        return "absent", {}
+            # A matching item with no reference field at all means the service does not
+            # return references, so not finding ours would prove nothing.
+            unmarked = unmarked or contract.ref_param not in item
+        return ("error" if unmarked else "absent"), {}

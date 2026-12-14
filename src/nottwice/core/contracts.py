@@ -14,6 +14,16 @@ with proof: a Keyed server ignores the second copy, and for a Lookup tool the de
 `on_not_found="ask"`, which gives the decision to a person. Set "resend" only when the
 service guarantees that a request older than `settle_seconds` can no longer run, or when a
 duplicate is cheaper than asking.
+
+A Lookup tool can make "not found" into proof, if the service cooperates:
+
+- `ref_param`: the guard sends its own action ID in this argument and the service stores it,
+  so a lookup finds exactly this action and not a similar one.
+- `expiry_param`: the guard sends a deadline (seconds on the guard's clock) in this argument
+  and the service refuses a request that arrives after it. A lookup made `settle_seconds`
+  after sending, which is after the deadline, then settles the question: found means done,
+  and not found is safe to resend. `settle_seconds - expires_after` must cover clock skew
+  and the delay before a write shows up in lookups.
 """
 
 from __future__ import annotations
@@ -42,6 +52,9 @@ class Lookup:
     clock_skew_seconds: float = 0.0
     max_attempts: int = 2
     on_not_found: Literal["ask", "resend"] = "ask"
+    ref_param: str | None = None
+    expiry_param: str | None = None
+    expires_after: float = 0.0
 
     kind = "lookup"
 
@@ -50,6 +63,13 @@ class Lookup:
             raise ValueError("a Lookup contract needs a positive settle time; otherwise use Blind")
         if self.on_not_found not in ("ask", "resend"):
             raise ValueError(f"on_not_found must be 'ask' or 'resend', not {self.on_not_found!r}")
+        if self.expiry_param and not 0 < self.expires_after < self.settle_seconds:
+            raise ValueError("expires_after must be above 0 and below settle_seconds")
+
+    @property
+    def may_resend(self) -> bool:
+        """True when an empty lookup is enough to send the request again."""
+        return self.on_not_found == "resend" or self.expiry_param is not None
 
 
 @dataclass(frozen=True)

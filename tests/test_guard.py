@@ -300,3 +300,67 @@ def test_a_person_can_settle_an_escalated_action() -> None:
     receipt = guard.call("sms", SMS)
     settled = guard.resolve_by_person(receipt.action_id, happened=True)
     assert settled.state == State.DONE
+
+
+# ---- expiry and reference: making "not found" proof ----------------------------------------
+
+EXPIRY_TICKET = replace(
+    TICKET_CONTRACT, ref_param="ref", expiry_param="valid_until", expires_after=10.0
+)
+
+
+def expiry_guard() -> tuple[Guard, FakeServer, FakeClock]:
+    clock = FakeClock()
+    server = FakeServer(clock)
+    guard = Guard(
+        journal=Journal(),
+        transport=server,
+        contracts={"ticket": EXPIRY_TICKET},
+        clock=clock,
+        scope="run1",
+        session="s0",
+    )
+    return guard, server, clock
+
+
+def test_with_an_expiry_a_lost_request_is_sent_again() -> None:
+    guard, server, _ = expiry_guard()
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "done"
+    assert server.sends("ticket") == 2
+    assert len(server.effects) == 1
+
+
+def test_the_guard_sends_its_reference_and_a_fresh_deadline_each_time() -> None:
+    guard, server, _ = expiry_guard()
+    server.outcomes = ["lost_request"]
+    receipt = guard.call("ticket", {**TICKET, "ref": "from-model", "valid_until": 1e12})
+    first, second = [args for tool, args in server.calls if tool == "ticket"]
+    assert first["ref"] == second["ref"] == receipt.action_id
+    assert first["valid_until"] == 10.0
+    assert second["valid_until"] > first["valid_until"] + 30.0
+
+
+def test_another_ticket_like_ours_is_not_taken_for_ours() -> None:
+    guard, server, _ = expiry_guard()
+    server.outcomes = ["lost_request"]
+    server.effects.append({**TICKET, "ref": "someone-else", "created_at": 1.0})
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "done"
+    assert server.sends("ticket") == 2
+
+
+def test_a_service_that_returns_no_reference_is_not_trusted() -> None:
+    guard, server, _ = expiry_guard()
+    server.outcomes = ["lost_request"]
+    server.effects.append({**TICKET, "created_at": 1.0})  # no "ref" field at all
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "needs_human"
+    assert server.sends("ticket") == 1
+
+
+@pytest.mark.parametrize("expires_after", [0.0, 30.0, 31.0])
+def test_the_expiry_must_fall_before_the_lookup(expires_after: float) -> None:
+    with pytest.raises(ValueError, match="expires_after"):
+        replace(TICKET_CONTRACT, expiry_param="valid_until", expires_after=expires_after)

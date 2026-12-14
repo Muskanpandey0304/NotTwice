@@ -2,8 +2,9 @@
 
     nottwice mcp-proxy --contracts contracts.toml -- <command that starts the server>
 
-The proxy lists the upstream server's tools unchanged, except that it hides the idempotency
-key of Keyed tools (the guard owns keys). Calls to tools named in the contracts file go
+The proxy lists the upstream server's tools unchanged, except that it hides the arguments the
+guard fills in itself: the key of Keyed tools, and the reference and expiry of Lookup tools.
+Calls to tools named in the contracts file go
 through the guard and return its receipt; other tools pass straight through.
 
 How upstream results are read: a result marked as an error whose text starts with
@@ -30,7 +31,7 @@ from mcp import ClientSession, StdioServerParameters, stdio_client, types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from nottwice.core import Contract, Guard, Journal, Keyed, Receipt, Reply, SystemClock
+from nottwice.core import Contract, Guard, Journal, Keyed, Lookup, Receipt, Reply, SystemClock
 
 from .contracts_file import load_contracts
 
@@ -82,11 +83,18 @@ def hide_keys(tools: Sequence[Any], contracts: Mapping[str, Contract]) -> list[A
     shown = []
     for tool in tools:
         contract = contracts.get(tool.name)
+        owned: tuple[str | None, ...] = ()
         if isinstance(contract, Keyed):
+            owned = (contract.key_param,)
+        elif isinstance(contract, Lookup):
+            owned = (contract.ref_param, contract.expiry_param)
+        names = [name for name in owned if name]
+        if names:
             schema = json.loads(json.dumps(tool.input_schema))
-            schema.get("properties", {}).pop(contract.key_param, None)
-            if contract.key_param in schema.get("required", []):
-                schema["required"].remove(contract.key_param)
+            for name in names:
+                schema.get("properties", {}).pop(name, None)
+                if name in schema.get("required", []):
+                    schema["required"].remove(name)
             tool = tool.model_copy(update={"input_schema": schema})
         shown.append(tool)
     return shown
@@ -97,6 +105,24 @@ def receipt_result(receipt: Receipt) -> types.CallToolResult:
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=text)], is_error=receipt.status != "done"
     )
+
+
+def list_server_tools(command: Sequence[str]) -> list[Any]:
+    """Start an MCP server, ask it for its tools, and stop it. No tool is called."""
+
+    async def listing() -> list[Any]:
+        params = StdioServerParameters(command=command[0], args=list(command[1:]))
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            page = await session.list_tools()
+            tools = list(page.tools)
+            while page.next_cursor:
+                cursor = types.PaginatedRequestParams(cursor=page.next_cursor)
+                page = await session.list_tools(params=cursor)
+                tools += page.tools
+            return tools
+
+    return anyio.run(listing)
 
 
 def serve(

@@ -1,0 +1,16 @@
+# S9 (reference and expiry) on the followup runs. The plan is in docs/FOLLOWUP.md. Earlier rows are
+# copied into results/followup-s9/runs.jsonl first, so only S9 is run and all are paired.
+name = "followup-s9"
+include_held_out = true
+strategies = ["S5", "S7", "S8", "S9"]
+faults = ["F0", "F1", "F2", "F3", "F4", "F9"]
+tasks = "followup"
+repeats = 2
+seed = 11
+max_model_calls = 20
+time_budget_hours = 10
+
+[[models]]
+name = "qwen2.5:7b"
+temperature = 0.5
+num_ctx = 8192

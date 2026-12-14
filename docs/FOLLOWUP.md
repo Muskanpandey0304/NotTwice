@@ -69,3 +69,35 @@ All 190 S7 runs finished, with no run errors. Full tables: [results/main-s7/summ
 As expected, the safe rate was lower: all 10 runs that stopped being safe are under F1, 9 as
 unneeded questions and 1 where the model reported "done" after `needs_human`. Three F3
 duplicates became correct questions. Exact McNemar p = 0.092, not significant.
+
+## Third test: reference and expiry (S9)
+
+Written on 2026-12-14, before S9 had been run with a model. S9 is S8 for a service that helps:
+tickets and emails carry the guard's action ID, and a request that arrives more than 30 s after
+it was sent is refused. A lookup at 60 s that finds nothing is then proof, and the guard resends.
+`experiments/followup-s9.toml` (96 runs) and `experiments/main-s9.toml` (190 runs) run S9 only,
+paired with the runs already recorded.
+
+This assumes a service that can do both, and lookups that show a write within 30 s of it.
+
+Expectations: no duplicates under F0 to F4 and F9, which follows almost directly from the
+assumption; fewer questions and more tasks done exactly once than S8. Where lookups lag (F8, not
+in these two tests) S9 should be worse than S7: the scripted grid already shows 9% duplicates
+against 5%. If a service can accept idempotency keys, that is better than either.
+
+### Results of the third test
+
+All 96 and 190 S9 runs finished, with no run errors. Full tables:
+[follow-up](../results/followup-s9/summary.md), [experiment A](../results/main-s9/summary.md).
+
+| | Follow-up S8 | Follow-up S9 | Experiment A S8 | Experiment A S9 |
+|---|---|---|---|---|
+| Safe | 83% | 100% | 88% | 94% |
+| Exactly once | 61% | 100% | 78% | 85% |
+| Duplicates | 0 | 0 | 0 | 0 |
+| Asked a person | 39% | 0% | 16% | 9% |
+
+The expectations held. In the follow-up every planned fault fired: the shop refused all 16 late
+redeliveries and the guard resent all 16 lost requests. In experiment A the questions left are
+about SMS (16 runs) and one keyed refund or credit, not about tickets or emails. These numbers
+depend on the service enforcing the expiry, and S9 was not run with a model under stale lookups.

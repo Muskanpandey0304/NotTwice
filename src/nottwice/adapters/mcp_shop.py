@@ -43,8 +43,18 @@ def shop_tools() -> list[types.Tool]:
         schema = copy.deepcopy(spec["parameters"])
         if spec["name"] in catalog.KEYED_TOOLS:
             schema["properties"]["idempotency_key"] = dict(KEY_PARAM)
+        name = spec["name"]
+        hints = types.ToolAnnotations(
+            read_only_hint=name in catalog.READ_TOOLS,
+            idempotent_hint=name in ("set_address", "cancel_order"),
+        )
         tools.append(
-            types.Tool(name=spec["name"], description=spec["description"], input_schema=schema)
+            types.Tool(
+                name=name,
+                description=spec["description"],
+                input_schema=schema,
+                annotations=hints,
+            )
         )
     return tools
 

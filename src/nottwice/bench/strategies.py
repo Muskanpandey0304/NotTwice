@@ -9,6 +9,8 @@ S5 guard, full         full guard with the uncertainty-scoped occurrence rule
 S6 guard, model keys   full guard; identity from a request_id the model chooses
 S7 guard, proof only   S5, but a lookup that finds nothing asks a person, never resends
 S8 guard, checked      S7, and the final status is checked against the journal
+S9 guard, expiry       S8, and tickets and emails carry a reference and an expiry, which
+                       makes an empty lookup proof that it is safe to resend
 """
 
 from __future__ import annotations
@@ -56,6 +58,17 @@ PROOF_ONLY_CONTRACTS: dict[str, Contract] = {
     for tool, contract in LAB_CONTRACTS.items()
 }
 
+# S9: a service that stores the guard's reference and refuses requests after a deadline.
+EXPIRY_SECONDS = 30.0
+EXPIRY_CONTRACTS: dict[str, Contract] = {
+    tool: replace(
+        contract, ref_param="reference", expiry_param="valid_until", expires_after=EXPIRY_SECONDS
+    )
+    if isinstance(contract, Lookup)
+    else contract
+    for tool, contract in PROOF_ONLY_CONTRACTS.items()
+}
+
 Kind = Literal["plain", "retry", "keys", "guard"]
 Execute = Callable[[str, dict[str, Any], int], dict[str, Any]]
 EventSink = Callable[[str, dict[str, Any]], None]
@@ -71,6 +84,7 @@ class Strategy:
     request_id_param: bool = False
     proof_only: bool = False
     checks_report: bool = False
+    expiry: bool = False
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -107,8 +121,24 @@ STRATEGIES: dict[str, Strategy] = {
             proof_only=True,
             checks_report=True,
         ),
+        Strategy(
+            "S9",
+            "guard, expiry and reference",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
+            expiry=True,
+        ),
     )
 }
+
+
+def _contracts_for(strategy: Strategy) -> dict[str, Contract]:
+    if strategy.expiry:
+        return EXPIRY_CONTRACTS
+    return PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS
 
 
 def format_reply(reply: NetReply) -> dict[str, Any]:
@@ -159,7 +189,7 @@ class Harness:
             self.guard = Guard(
                 journal=journal,
                 transport=NetworkTransport(network),
-                contracts=PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS,
+                contracts=_contracts_for(strategy),
                 clock=clock,
                 scope=scope,
                 session=session,

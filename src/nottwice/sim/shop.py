@@ -7,6 +7,8 @@ The shop behaves like a reasonable real server:
   returns `in_progress`.
 - A write can be told to commit later (a late commit); it then runs from the clock's queue.
 - Read tools can lag behind writes by `read_lag` seconds (stale lookups).
+- create_ticket and send_email accept a `reference`, which is stored and returned by
+  lookups, and a `valid_until` time, after which the request is refused.
 
 Every real effect is written to the ledger. Natural tools (set_address, cancel_order)
 record an effect only when they actually change something.
@@ -272,6 +274,16 @@ class Shop:
             raise Rejected(f"{name} must be one of {', '.join(allowed)}")
         return value
 
+    def _refuse_expired(self, args: Mapping[str, Any]) -> None:
+        deadline = args.get("valid_until")
+        if deadline is not None and self.clock.now() > float(deadline):
+            raise Rejected("the request expired before it arrived")
+
+    @staticmethod
+    def _reference(args: Mapping[str, Any]) -> dict[str, str]:
+        reference = args.get("reference")
+        return {"reference": str(reference)} if reference else {}
+
     def _refund_one(self, order: Order, cents: int, request_id: str) -> None:
         if cents <= 0:
             raise Rejected("amount must be positive")
@@ -327,6 +339,7 @@ class Shop:
             return {"credit_id": self._next_id("K"), "balance": money(customer.balance_cents)}
 
         if tool == "create_ticket":
+            self._refuse_expired(args)
             customer = self._customer(args)
             category = self._choice(args, "category", catalog.TICKET_CATEGORIES)
             ticket = {
@@ -335,6 +348,7 @@ class Shop:
                 "category": category,
                 "subject": str(args.get("subject", "")),
                 "created_at": now,
+                **self._reference(args),
             }
             self.records["ticket"].append(ticket)
             fields = {"customer_id": customer.id, "category": category}
@@ -342,6 +356,7 @@ class Shop:
             return {"ticket": dict(ticket)}
 
         if tool in ("send_email", "send_sms"):
+            self._refuse_expired(args)
             customer = self._customer(args)
             allowed = catalog.EMAIL_TEMPLATES if tool == "send_email" else catalog.SMS_TEMPLATES
             template = self._choice(args, "template", allowed)
@@ -351,6 +366,7 @@ class Shop:
                 "customer_id": customer.id,
                 "template": template,
                 "created_at": now,
+                **self._reference(args),
             }
             self.records[kind].append(message)
             self.ledger.record(
