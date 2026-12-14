@@ -21,11 +21,15 @@ on_not_found = "ask"  # the default; "resend" only if late requests cannot run
 [tools.send_sms]
 kind = "blind"
 identify = ["customer_id", "template"]
+# Values in `identify` must match exactly. For any kind, these loosen that:
+# numbers = ["amount"]       # quantities even when given as text ("10.00")
+# ignore_case = ["template"]  # capitals do not matter
 """
 
 from __future__ import annotations
 
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +37,22 @@ from nottwice.core import Blind, Contract, Keyed, Lookup, Natural
 
 
 def contract_from(name: str, raw: dict[str, Any]) -> Contract:
-    kind = raw.get("kind")
     identify = tuple(str(field) for field in raw.get("identify", []))
     if not identify:
         raise ValueError(f"tool {name}: 'identify' must list at least one argument")
+    contract = _contract(name, identify, raw)
+    try:
+        return replace(
+            contract,
+            numbers=tuple(str(field) for field in raw.get("numbers", [])),
+            ignore_case=tuple(str(field) for field in raw.get("ignore_case", [])),
+        )
+    except ValueError as error:
+        raise ValueError(f"tool {name}: {error}") from error
+
+
+def _contract(name: str, identify: tuple[str, ...], raw: dict[str, Any]) -> Contract:
+    kind = raw.get("kind")
     if kind == "keyed":
         return Keyed(identify, key_param=str(raw.get("key_param", "idempotency_key")))
     if kind == "lookup":

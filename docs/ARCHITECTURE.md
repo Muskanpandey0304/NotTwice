@@ -129,7 +129,7 @@ A `Lookup` tool with no known settle time must be declared `Blind`. This follows
 
 This is the central design problem. When a call arrives, the guard must decide whether it is a new action or a retry of an earlier one.
 
-**Step 1: canonical form.** Each contract names the *identifying fields* of an action; for a refund these are `order_id` and `amount`. The guard normalises them: number formats (`"10"`, `10.0` and `"$10.00"` are the same amount), and case and spaces in IDs. Free-text fields such as a ticket subject are left out, because models reword them between attempts.
+**Step 1: canonical form.** Each contract names the *identifying fields* of an action; for a refund these are `order_id` and `amount`. Their values must match exactly, apart from spaces and the way a number is written (`10`, `10.0` and `"10"`). A contract can loosen this field by field: `numbers` reads text as a number (`"$10.00"` is 10), and `ignore_case` ignores capitals. The adapters set `numbers` for arguments declared as numbers ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)). Free-text fields such as a ticket subject are left out, because models reword them between attempts.
 
 **Step 2: occurrence.** Two calls with the same canonical form can still be two different actions. NotTwice uses an *uncertainty-scoped* rule:
 
@@ -446,6 +446,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D20 | A `Lookup` tool may carry a reference and an enforced expiry ([ADR 0010](adr/0010-resend-after-an-expiry.md)) | after the expiry an empty lookup is proof, so a lost request needs no person | needs the service's help, and lookups that are not stale |
 | D21 | An empty lookup counts only if it says it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) | a lagging lookup looks the same as "it never happened" | the service must report the time; the guard waits longer |
 | D22 | Finished actions are replayed only within a named task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) | one scope for every run turned a later, wanted action into a silent "done" | without a name, a restarted task can repeat what the agent was already told |
+| D23 | Identifying values match exactly unless the contract says otherwise ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)) | loose matching took two real things for one, so the second could be held back | a retry that rewrites a value is a new action |
 
 ## 11. Known limits
 

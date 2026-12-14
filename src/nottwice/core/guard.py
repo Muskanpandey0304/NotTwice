@@ -214,7 +214,13 @@ class Guard:
         self, tool: str, args: Mapping[str, Any], contract: Contract, model_key: Any
     ) -> str:
         if self.identity_mode != "model_key":
-            return identity_of(tool, args, contract.identify)
+            return identity_of(
+                tool,
+                args,
+                contract.identify,
+                numbers=contract.numbers,
+                ignore_case=contract.ignore_case,
+            )
         if model_key is not None and str(model_key).strip():
             return identity_of(tool, {"request_id": model_key}, ["request_id"])
         self._unkeyed_calls += 1
@@ -344,6 +350,12 @@ class Guard:
                 found, item = self._check(action, contract)
                 if found == "error":
                     return self._move(action, State.ESCALATED, detail="lookup failed")
+                if found == "unsure":
+                    return self._move(
+                        action,
+                        State.ESCALATED,
+                        detail="the lookup cannot tell whether this is the action asked for",
+                    )
                 if found == "stale":
                     return self._move(
                         action,
@@ -372,9 +384,10 @@ class Guard:
 
     def _check(
         self, action: Action, contract: Lookup
-    ) -> tuple[Literal["found", "absent", "stale", "error"], dict[str, Any]]:
+    ) -> tuple[Literal["found", "absent", "unsure", "stale", "error"], dict[str, Any]]:
         """Look the action up once the settle time has passed. "absent" means not found in an
-        answer that may be trusted; "stale" means no answer was recent enough for that."""
+        answer that may be trusted; "unsure" that the answer cannot tell; "stale" that no
+        answer was recent enough."""
         now = self.clock.now()
         sent = action.last_sent_at if action.last_sent_at is not None else now
         due = sent + contract.settle_seconds
@@ -392,37 +405,63 @@ class Guard:
             if reply.status != "ok":
                 return "error", {}
             found, item = self._find(action, contract, reply.payload)
-            if found != "absent" or contract.as_of_field is None:
+            if found == "found" or contract.as_of_field is None:
                 return found, item
             as_of = reply.payload.get(contract.as_of_field)
             if not isinstance(as_of, int | float):
                 break
             behind = cutoff - as_of
             if behind <= 0:
-                return "absent", {}
+                return found, item
         return "stale", {}
 
     def _find(
         self, action: Action, contract: Lookup, payload: Mapping[str, Any]
-    ) -> tuple[Literal["found", "absent", "error"], dict[str, Any]]:
+    ) -> tuple[Literal["found", "absent", "unsure"], dict[str, Any]]:
         since = (action.first_sent_at or 0.0) - contract.clock_skew_seconds
         items = payload.get("items", [])
-        unmarked = False
+        unsure = False  # an item that might be ours: then "not found" would prove nothing
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
                 continue
             if contract.ref_param and item.get(contract.ref_param) == action.action_id:
                 return "found", item
-            same = all(
-                canonical_value(item.get(name)) == canonical_value(action.args.get(name))
-                for name in contract.identify
-            )
+            likeness = _likeness(item, action.args, contract)
             stamp = item.get(contract.time_field)
-            if not (same and isinstance(stamp, int | float) and stamp >= since):
+            if not (likeness and isinstance(stamp, int | float) and stamp >= since):
                 continue
             if contract.ref_param is None:
-                return "found", item
+                if likeness == "same":
+                    return "found", item
+                unsure = True
             # A matching item with no reference field at all means the service does not
             # return references, so not finding ours would prove nothing.
-            unmarked = unmarked or contract.ref_param not in item
-        return ("error" if unmarked else "absent"), {}
+            elif contract.ref_param not in item:
+                unsure = True
+        return ("unsure" if unsure else "absent"), {}
+
+
+def _likeness(
+    item: Mapping[str, Any], args: Mapping[str, Any], contract: Lookup
+) -> Literal["same", "similar", None]:
+    """How a lookup item compares with what was asked for. A service may hand a number back
+    as text, so those still count as the same. Values that are alike only when capitals and
+    number formats are ignored are "similar": maybe ours, maybe another action."""
+    likeness: Literal["same", "similar"] = "same"
+    for name in contract.identify:
+        theirs, ours = item.get(name), args.get(name)
+        as_number = name in contract.numbers or _is_number(theirs) or _is_number(ours)
+        ignore_case = name in contract.ignore_case
+        if canonical_value(theirs, as_number=as_number, ignore_case=ignore_case) != (
+            canonical_value(ours, as_number=as_number, ignore_case=ignore_case)
+        ):
+            likeness = "similar"
+            if canonical_value(theirs, as_number=True, ignore_case=True) != (
+                canonical_value(ours, as_number=True, ignore_case=True)
+            ):
+                return None
+    return likeness
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)

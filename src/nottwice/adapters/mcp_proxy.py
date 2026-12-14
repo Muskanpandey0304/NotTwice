@@ -37,6 +37,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from nottwice.core import Contract, Guard, Journal, Keyed, Lookup, Receipt, Reply, SystemClock
+from nottwice.core.contracts import with_numbers
 
 from .contracts_file import load_contracts
 
@@ -74,6 +75,22 @@ def refusal_of(schema: Mapping[str, Any], args: Mapping[str, Any]) -> str | None
         if unknown:
             return f"bad arguments: unknown {', '.join(unknown)}"
     return None
+
+
+def number_arguments(schema: Mapping[str, Any]) -> set[str]:
+    """The arguments the input schema declares as numbers, optional ones included."""
+    numbers = set()
+    for name, declared in schema.get("properties", {}).items():
+        if not isinstance(declared, Mapping):  # a schema may also be just true or false
+            continue
+        kinds: set[str] = set()
+        for option in declared.get("anyOf", [declared]):
+            kind = option.get("type") if isinstance(option, Mapping) else None
+            kinds.update(map(str, kind) if isinstance(kind, list) else [str(kind)])
+        kinds.discard("null")
+        if kinds and kinds <= {"number", "integer"}:
+            numbers.add(name)
+    return numbers
 
 
 class McpTransport:
@@ -178,6 +195,9 @@ async def _main(
         await upstream.initialize()
         transport = McpTransport(upstream)
         transport.learn(await all_tools(upstream))
+        for name, schema in transport.schemas.items():
+            if name in contracts:
+                contracts[name] = with_numbers(contracts[name], number_arguments(schema))
         guard = Guard(
             journal=Journal(journal_path),
             transport=transport,

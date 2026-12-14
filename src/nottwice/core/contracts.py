@@ -29,12 +29,24 @@ A Lookup tool can make "not found" into proof, if the service cooperates:
   request could have run. An older one is read again, up to `max_looks` times in all, and
   after that a person decides. Without this field the guard has to trust that lookups are
   never later than the settle time.
+
+Every contract names the arguments that identify an action (`identify`). Their values must
+match exactly, apart from spaces and the way a number is written. `numbers` names those of
+them that are quantities even when given as text ("10.00"), and `ignore_case` those where
+capitals do not matter (see identity.py).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 from typing import Literal
+
+
+def _check_loose_fields(identify: tuple[str, ...], *loose: tuple[str, ...]) -> None:
+    unknown = [name for names in loose for name in names if name not in identify]
+    if unknown:
+        raise ValueError(f"not in identify: {', '.join(unknown)}")
 
 
 @dataclass(frozen=True)
@@ -43,8 +55,13 @@ class Keyed:
     key_param: str = "idempotency_key"
     max_attempts: int = 6
     backoff_seconds: float = 2.0
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "keyed"
+
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
 
 
 @dataclass(frozen=True)
@@ -62,10 +79,13 @@ class Lookup:
     expires_after: float = 0.0
     as_of_field: str | None = None
     max_looks: int = 3
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "lookup"
 
     def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
         if self.settle_seconds <= 0:
             raise ValueError("a Lookup contract needs a positive settle time; otherwise use Blind")
         if self.on_not_found not in ("ask", "resend"):
@@ -84,8 +104,13 @@ class Lookup:
 @dataclass(frozen=True)
 class Blind:
     identify: tuple[str, ...]
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "blind"
+
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
 
 
 @dataclass(frozen=True)
@@ -93,8 +118,20 @@ class Natural:
     identify: tuple[str, ...]
     max_attempts: int = 4
     backoff_seconds: float = 2.0
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "natural"
 
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+
 
 Contract = Keyed | Lookup | Blind | Natural
+
+
+def with_numbers(contract: Contract, names: Collection[str]) -> Contract:
+    """The contract, reading those of its identifying fields that are in `names` as numbers.
+    For an adapter that knows from a tool's declaration which arguments are numbers."""
+    more = tuple(n for n in contract.identify if n in names and n not in contract.numbers)
+    return replace(contract, numbers=contract.numbers + more) if more else contract

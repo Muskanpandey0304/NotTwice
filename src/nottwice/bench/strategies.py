@@ -30,7 +30,7 @@ from nottwice.sim.network import NetReply, Network
 SETTLE_SECONDS = 60.0
 HARNESS_RETRIES = 3
 
-LAB_CONTRACTS: dict[str, Contract] = {
+_SHOP_CONTRACTS: dict[str, Contract] = {
     "refund": Keyed(identify=("order_id", "amount")),
     "refund_batch": Keyed(identify=("order_ids", "amount")),
     "add_credit": Keyed(identify=("customer_id", "amount")),
@@ -51,6 +51,13 @@ LAB_CONTRACTS: dict[str, Contract] = {
     "send_sms": Blind(identify=("customer_id", "template")),
     "set_address": Natural(identify=("order_id", "address")),
     "cancel_order": Natural(identify=("order_id",)),
+}
+
+# In the shop neither capitals nor the way a number is written change which thing is meant,
+# and the recorded experiments were run on that basis.
+LAB_CONTRACTS: dict[str, Contract] = {
+    tool: replace(contract, numbers=contract.identify, ignore_case=contract.identify)
+    for tool, contract in _SHOP_CONTRACTS.items()
 }
 
 # S7: the same tools, but nothing is resent on the strength of a lookup alone.

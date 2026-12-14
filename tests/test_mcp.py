@@ -20,7 +20,7 @@ pytest.importorskip("mcp")
 import anyio
 from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
 
-from nottwice.adapters.mcp_proxy import refusal_of
+from nottwice.adapters.mcp_proxy import number_arguments, refusal_of
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
@@ -145,6 +145,21 @@ def test_a_call_the_server_would_refuse_is_not_sent(tmp_path: Path) -> None:
     assert log.read_text() == "1042 10\n"
 
 
+def test_the_proxy_knows_from_the_schema_which_arguments_are_numbers(tmp_path: Path) -> None:
+    async def client(params: StdioServerParameters) -> dict[str, Any]:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            with pytest.raises(MCPError):
+                await session.call_tool("refund", REFUND, read_timeout_seconds=0.5)
+            again = await session.call_tool("refund", {**REFUND, "amount": "10.00"})
+            return dict(json.loads(_text(again)))
+
+    params, log = _typed_proxy(tmp_path, 1.5)
+    receipt = anyio.run(client, params)
+    assert (receipt["status"], receipt["occurrence"]) == ("done", 1)
+    assert log.read_text() == "1042 10\n"
+
+
 async def _refund_once(command: list[str]) -> str:
     """One refund through `command`, then what the shop says has been refunded."""
     params = StdioServerParameters(command=command[0], args=command[1:])
@@ -167,6 +182,18 @@ def test_a_later_proxy_run_replays_only_the_same_task(
     # Each run starts a new shop, so the figure is what that run really did.
     assert anyio.run(_refund_once, proxy) == "10.00"
     assert anyio.run(_refund_once, proxy) == second_run
+
+
+def test_only_arguments_the_schema_calls_numbers_are_read_as_numbers() -> None:
+    properties = {
+        "a": {"type": "number"},
+        "b": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "c": {"type": ["number", "null"]},
+        "d": {"type": "string"},
+        "e": {"anyOf": [{"type": "number"}, {"type": "string"}]},
+        "f": True,  # valid JSON Schema too
+    }
+    assert number_arguments({"properties": properties}) == {"a", "b", "c"}
 
 
 def test_unknown_arguments_are_refused_only_where_the_schema_allows_no_others() -> None:

@@ -207,7 +207,7 @@ def test_rewording_free_text_does_not_change_identity() -> None:
     guard, server, _ = make_guard()
     server.outcomes = ["lost_reply"]
     guard.call("sms", SMS, turn=0)
-    again = guard.call("sms", {**SMS, "customer": " c1 "}, turn=1)
+    again = guard.call("sms", {**SMS, "customer": " C1 "}, turn=1)
     assert again.decision == "retry"
 
 
@@ -404,6 +404,34 @@ def test_a_service_that_returns_no_reference_is_not_trusted() -> None:
 def test_the_expiry_must_fall_before_the_lookup(expires_after: float) -> None:
     with pytest.raises(ValueError, match="expires_after"):
         replace(TICKET_CONTRACT, expiry_param="valid_until", expires_after=expires_after)
+
+
+# ---- values that only look alike ------------------------------------------------------------
+
+
+def test_a_similar_lookup_item_is_neither_ours_nor_proof_that_ours_is_missing() -> None:
+    guard, server, _ = make_guard()
+    server.outcomes = ["lost_request"]
+    server.effects.append({**TICKET, "customer": "c1", "created_at": 1.0})
+    receipt = guard.call("ticket", TICKET)
+    assert receipt.status == "needs_human"  # not "done", and not resent either
+    assert server.sends("ticket") == 1
+
+
+def test_a_contract_may_ignore_capitals_in_a_field() -> None:
+    guard, server, _ = expiry_guard(replace(TICKET_CONTRACT, ignore_case=("customer",)))
+    server.outcomes = ["lost_request"]
+    server.effects.append({**TICKET, "customer": "c1", "created_at": 1.0})
+    assert guard.call("ticket", TICKET).status == "done"
+
+
+def test_a_lookup_may_write_a_number_as_text() -> None:
+    contract = Lookup(("order", "amount"), "find", ("order",), settle_seconds=30.0)
+    guard, server, _ = expiry_guard(contract)
+    server.outcomes = ["lost_request"]
+    server.effects.append({"order": "1042", "amount": "10.00", "created_at": 1.0})
+    assert guard.call("ticket", PAY).status == "done"
+    assert server.sends("ticket") == 1
 
 
 # ---- freshness: an empty answer counts only if it is recent enough ---------------------------

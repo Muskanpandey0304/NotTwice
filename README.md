@@ -243,6 +243,8 @@ Tools may be `async def`. From async code, use `receipt = await tools.acall(...)
 
 A call with arguments the function cannot take, such as a name it does not have or a required one left out, is not made: the receipt says `not_done` and why, so the model can correct it.
 
+The arguments named in `identify` decide whether two calls ask for the same thing. Their values must match exactly, apart from spaces and `10` against `10.0`, so account `00123` is not account `123`. Where your service treats two ways of writing as one, add `numbers=(...)` or `ignore_case=(...)` to the contract. Arguments annotated as numbers get `numbers` by themselves.
+
 When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
 
 ### Across runs
@@ -288,6 +290,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 ## Limits
 
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
+- A retry that writes an identifying value differently (`c17` for `C17`) is taken for a new action, unless the contract says capitals do not matter.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
 - A lookup that lags behind writes can also lead to a duplicate, unless it reports how recent it is (`as_of_field`).

@@ -133,6 +133,34 @@ def test_a_tool_may_have_its_own_request_id_argument(tmp_path: Path) -> None:
     assert cancelled == ["R1", "R2"]
 
 
+def test_values_that_only_look_alike_are_separate_actions(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    released: list[str] = []
+
+    @tools.guarded(Blind(identify=("version",)))
+    def release(version: str) -> None:
+        released.append(version)
+        raise TimeoutError  # unanswered, so a repeat of it would be held back
+
+    tools.call("release", {"version": "1.1"})
+    assert tools.call("release", {"version": "1.10"}).decision == "new"
+    assert released == ["1.1", "1.10"]
+
+
+def test_a_declared_number_written_differently_is_the_same_action(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    paid: list[Any] = []
+
+    @tools.guarded(Blind(identify=("order_id", "amount")))
+    def pay(order_id: str, amount: float | None = None) -> None:
+        paid.append(amount)
+        raise TimeoutError
+
+    tools.call("pay", {"order_id": "1", "amount": 10})
+    assert tools.call("pay", {"order_id": "1", "amount": "10.00"}).decision == "retry"
+    assert paid == [10]
+
+
 # ---- async tools -------------------------------------------------------------------------
 
 

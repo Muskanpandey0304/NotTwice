@@ -27,14 +27,17 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
+import types
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from nottwice.core import Clock, Contract, Guard, Journal, Receipt, Reply, Report, SystemClock
+from nottwice.core.contracts import with_numbers
 
 F = TypeVar("F", bound=Callable[..., Any])
 T = TypeVar("T")
@@ -70,6 +73,21 @@ def _refusal(function: Callable[..., Any], args: Mapping[str, Any]) -> str | Non
     except TypeError as error:
         return f"bad arguments: {error}"
     return None
+
+
+def _number_parameters(function: Callable[..., Any]) -> set[str]:
+    """The parameters declared as numbers, so that "10" and "10.00" are one value there."""
+    try:
+        hints = get_type_hints(function)
+    except Exception:  # an annotation that cannot be evaluated
+        return set()
+    numbers = set()
+    for name, hint in hints.items():
+        union = get_origin(hint) in (Union, types.UnionType)
+        options = [o for o in get_args(hint) if o is not type(None)] if union else [hint]
+        if name != "return" and all(o in (int, float, Decimal) for o in options):
+            numbers.add(name)
+    return numbers
 
 
 class FunctionTransport:
@@ -146,7 +164,7 @@ class GuardedTools:
 
         def register(function: F) -> F:
             self.transport.functions[function.__name__] = function
-            self.contracts[function.__name__] = contract
+            self.contracts[function.__name__] = with_numbers(contract, _number_parameters(function))
             return function
 
         return register
