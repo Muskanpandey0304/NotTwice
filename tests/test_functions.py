@@ -1,14 +1,18 @@
-"""Guarding plain Python functions: what carries over from one run to the next."""
+"""Guarding plain Python functions: what carries over from one run to the next, and async
+tools."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from nottwice import Keyed
-from nottwice.adapters.functions import GuardedTools
+from nottwice import Blind, Keyed
+from nottwice.adapters.functions import GuardedTools, ToolRejected
 
 REFUND = {"order_id": "1042", "amount": 10}
 
@@ -61,3 +65,188 @@ def test_a_run_that_dies_before_the_answer_is_not_repeated(
     receipt = _tools(journal, refunds).call("refund", REFUND)
     assert (receipt.status, receipt.decision) == ("done", "replay")
     assert len(refunds) == 1
+
+
+# ---- async tools -------------------------------------------------------------------------
+
+
+class Died(BaseException):
+    """Stands for a process that stops in the middle of a call."""
+
+
+def _mail(journal: Path, sent: list[str]) -> GuardedTools:
+    tools = GuardedTools(journal)
+
+    @tools.guarded(Blind(identify=("to",)))
+    async def send_email(to: str) -> dict[str, str]:
+        await asyncio.sleep(0)
+        sent.append(to)
+        return {"id": "m1"}
+
+    return tools
+
+
+def test_an_async_tool_is_run_not_just_started(tmp_path: Path) -> None:
+    sent: list[str] = []
+    receipt = _mail(tmp_path / "j.db", sent).call("send_email", {"to": "a@x.com"})
+    assert (receipt.status, receipt.result) == ("done", {"id": "m1"})
+    assert sent == ["a@x.com"]
+
+
+@pytest.mark.parametrize(
+    ("error", "status"), [(TimeoutError, "needs_human"), (ToolRejected, "not_done")]
+)
+def test_an_async_tool_signals_by_raising(
+    tmp_path: Path, error: type[Exception], status: str
+) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+
+    @tools.guarded(Blind(identify=("to",)))
+    async def send_email(to: str) -> None:
+        raise error("no")
+
+    assert tools.call("send_email", {"to": "a"}).status == status
+
+
+def test_call_refuses_inside_an_event_loop_before_doing_anything(tmp_path: Path) -> None:
+    sent: list[str] = []
+    tools = _mail(tmp_path / "j.db", sent)
+
+    async def main() -> None:
+        with pytest.raises(RuntimeError, match="acall"):
+            tools.call("send_email", {"to": "a"})
+        with pytest.raises(RuntimeError, match="arecover"):
+            tools.recover()
+
+    asyncio.run(main())
+    assert sent == []
+    assert tools.guard.actions() == []
+
+
+def test_a_coroutine_returned_to_a_blocking_call_in_a_loop_fails_at_once(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    sent: list[str] = []
+
+    async def post(to: str) -> None:
+        sent.append(to)
+
+    @tools.guarded(Keyed(identify=("to",)))
+    def send_email(to: str, idempotency_key: str) -> Coroutine[Any, Any, None]:
+        return post(to)  # not `async def`, so nothing shows that it is async
+
+    async def main() -> None:
+        assert tools.call("send_email", {"to": "a"}).status == "not_done"
+        assert sent == []
+        assert (await tools.acall("send_email", {"to": "a"})).status == "done"
+
+    asyncio.run(main())
+    assert sent == ["a"]
+
+
+def test_acall_runs_async_tools_on_the_callers_loop(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    @tools.guarded(Blind(identify=("to",)))
+    async def send_email(to: str) -> None:
+        loops.append(asyncio.get_running_loop())
+
+    async def main() -> None:
+        receipts = await asyncio.gather(
+            *(tools.acall("send_email", {"to": str(n)}) for n in range(20))
+        )
+        assert [r.status for r in receipts] == ["done"] * 20
+        assert set(loops) == {asyncio.get_running_loop()}
+
+    asyncio.run(main())
+
+
+def test_a_cancelled_acall_is_not_taken_as_answered(tmp_path: Path) -> None:
+    tools = GuardedTools(tmp_path / "j.db")
+    sent: list[str] = []
+
+    async def main() -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        @tools.guarded(Blind(identify=("to",)))
+        async def send_email(to: str) -> None:
+            started.set()
+            await release.wait()
+            sent.append(to)
+
+        first = asyncio.create_task(tools.acall("send_email", {"to": "a"}))
+        await started.wait()
+        assert tools.report("done").status == "needs_human"  # safe to ask during a call
+        first.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        receipt = await tools.acall("send_email", {"to": "a"})
+        assert (receipt.status, receipt.decision) == ("done", "retry")
+
+    asyncio.run(main())
+    assert sent == ["a"]
+
+
+def test_a_tool_that_awaits_a_guarded_call_gets_an_error_not_a_hang(tmp_path: Path) -> None:
+    tools = _mail(tmp_path / "j.db", [])
+
+    @tools.guarded(Blind(identify=("to",)))
+    async def outer(to: str) -> None:
+        await tools.acall("send_email", {"to": to})
+
+    async def main() -> None:
+        receipt = await asyncio.wait_for(tools.acall("outer", {"to": "a"}), timeout=10)
+        assert receipt.status == "needs_human"
+
+    asyncio.run(main())
+    assert [a.tool for a in tools.guard.actions()] == ["outer"]  # the inner call never started
+
+
+def test_arecover_settles_what_a_dead_run_left(tmp_path: Path) -> None:
+    keys: list[str] = []
+
+    def shop() -> GuardedTools:
+        tools = GuardedTools(tmp_path / "j.db")
+
+        @tools.guarded(Keyed(identify=("order_id",)))
+        async def refund(order_id: str, idempotency_key: str) -> None:
+            keys.append(idempotency_key)
+            if len(keys) == 1:
+                raise Died
+
+        return tools
+
+    with pytest.raises(Died):
+        shop().call("refund", {"order_id": "1"})
+
+    async def main() -> None:
+        tools = shop()
+        await tools.arecover()
+        assert (await tools.acall("refund", {"order_id": "1"})).decision == "replay"
+
+    asyncio.run(main())
+    assert len(keys) == 2
+    assert keys[0] == keys[1]  # resent under the same key
+
+
+def test_calls_from_many_threads_take_turns(tmp_path: Path) -> None:
+    refunds: list[int] = []
+    tools = _tools(tmp_path / "j.db", refunds)
+    errors: list[Exception] = []
+
+    def worker(n: int) -> None:
+        for i in range(25):
+            try:
+                tools.call("refund", {"order_id": f"{n}-{i}", "amount": 1})
+                tools.report("done")
+            except Exception as error:
+                errors.append(error)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert len(refunds) == 200

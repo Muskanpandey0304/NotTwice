@@ -12,6 +12,10 @@
     receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
     report = tools.report("done")                    # the agent's claim, checked
 
+Tools may be `async def`. Inside an event loop use `await tools.acall(...)` and
+`await tools.arecover()`; outside one, `call` and `recover` run them too. Guarded calls
+take turns, one at a time.
+
 A tool signals what happened through how it returns:
 - return a value (a dict is kept as is)  -> done
 - raise ToolRejected                     -> definitely not done (for example invalid input)
@@ -20,28 +24,48 @@ A tool signals what happened through how it returns:
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
 
 from nottwice.core import Clock, Contract, Guard, Journal, Receipt, Reply, Report, SystemClock
 
 F = TypeVar("F", bound=Callable[..., Any])
+T = TypeVar("T")
+
+# The transport whose async tool is running here, so that a call from inside it is noticed.
+_inside: ContextVar[FunctionTransport | None] = ContextVar("nottwice_inside", default=None)
 
 
 class ToolRejected(Exception):
     """Raise from a tool when the request was refused and nothing happened."""
 
 
+def _loop_is_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 class FunctionTransport:
     def __init__(self) -> None:
         self.functions: dict[str, Callable[..., Any]] = {}
+        self.thread = threading.local()  # thread.loop: where `acall` wants async tools to run
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
         function = self.functions[tool]
         try:
             result = function(**args)
+            if inspect.isawaitable(result):  # an async tool has done nothing yet
+                result = self._wait_for(result)
         except ToolRejected as error:
             return Reply("rejected", detail=str(error))
         except TimeoutError as error:
@@ -49,6 +73,20 @@ class FunctionTransport:
         except Exception as error:  # an unknown failure: the action may or may not have happened
             return Reply("error", detail=f"{type(error).__name__}: {error}")
         return Reply("ok", result if isinstance(result, dict) else {"result": result})
+
+    def _wait_for(self, awaitable: Awaitable[Any]) -> Any:
+        async def run() -> Any:
+            _inside.set(self)
+            return await awaitable
+
+        loop = getattr(self.thread, "loop", None)
+        if loop is not None:
+            return asyncio.run_coroutine_threadsafe(run(), loop).result()
+        if inspect.iscoroutine(awaitable) and _loop_is_running():
+            # A plain function handed back a coroutine, which this blocking call cannot run.
+            awaitable.close()  # it never started, so nothing was sent
+            raise ToolRejected("an event loop is running: use `await tools.acall(...)`")
+        return asyncio.run(run())
 
 
 class GuardedTools:
@@ -76,6 +114,8 @@ class GuardedTools:
             session=session or uuid.uuid4().hex,
         )
         self._turn = 0
+        self._lock = threading.RLock()  # one guarded call at a time
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nottwice")
 
     def read(self, function: F) -> F:
         """Register a read-only tool (for example the lookup a Lookup contract uses)."""
@@ -94,7 +134,13 @@ class GuardedTools:
 
     def recover(self) -> None:
         """Settle actions a previous process left unfinished. Call once at start-up."""
-        self.guard.recover()
+        self._not_in_a_loop("recover")
+        with self._lock:
+            self.guard.recover()
+
+    async def arecover(self) -> None:
+        """`recover`, for code that runs in an event loop."""
+        await self._in_worker(self.guard.recover)
 
     def report(self, claimed: str) -> Report:
         """The agent's final status, checked against the journal. Show this status, and the
@@ -103,8 +149,56 @@ class GuardedTools:
 
     def call(self, tool: str, args: Mapping[str, Any], turn: int | None = None) -> Receipt:
         """Call a guarded tool. Give the agent's turn number if you have one; calls in the
-        same turn are never treated as retries of each other."""
+        same turn are never treated as retries of each other. An async tool gets a new event
+        loop each time here, so tools that share an async client need `acall`."""
+        self._not_in_a_loop("call")
+        with self._lock:
+            return self._call(tool, args, turn)
+
+    async def acall(self, tool: str, args: Mapping[str, Any], turn: int | None = None) -> Receipt:
+        """`call`, for code that runs in an event loop. The guard works and waits in another
+        thread (sync tools run there too), and async tools run on your loop. Cancelling stops
+        your wait, not a request already sent: the guard finishes it, and the next identical
+        call counts as a retry."""
+        return await self._in_worker(lambda: self._call(tool, args, turn))
+
+    def _call(self, tool: str, args: Mapping[str, Any], turn: int | None) -> Receipt:
         if turn is None:
             self._turn += 1
             turn = self._turn
         return self.guard.call(tool, args, turn)
+
+    def _not_in_a_loop(self, method: str) -> None:
+        """An async tool needs the event loop, which this blocking method would hold up."""
+        functions = self.transport.functions.values()
+        if _loop_is_running() and any(map(inspect.iscoroutinefunction, functions)):
+            raise RuntimeError(
+                f"an event loop is running and tools are async: use `await tools.a{method}(...)`"
+            )
+
+    async def _in_worker(self, work: Callable[[], T]) -> T:
+        if _inside.get() is self.transport:  # it would wait for itself
+            raise RuntimeError("a guarded tool cannot await another guarded call")
+        loop = asyncio.get_running_loop()
+
+        def run() -> T:
+            self.transport.thread.loop = loop
+            try:
+                with self._lock:
+                    return work()
+            finally:
+                self.transport.thread.loop = None
+
+        job = self._worker.submit(run)
+        try:
+            return await asyncio.shield(asyncio.wrap_future(job))
+        except asyncio.CancelledError:
+            if not job.cancel():  # it has started: let it finish, then take back its receipt
+                self._worker.submit(self._take_back, job)
+            raise
+
+    def _take_back(self, job: Future[Any]) -> None:
+        """Runs after `job`, on the same single thread, so before any later `acall`."""
+        if job.exception() is None and isinstance(receipt := job.result(), Receipt):
+            with self._lock:
+                self.guard.receipt_lost(receipt)

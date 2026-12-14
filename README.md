@@ -239,6 +239,8 @@ report = tools.report("done")  # what the agent claims when it finishes
 print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
+Tools may be `async def`. From async code, use `receipt = await tools.acall(...)` and `await tools.arecover()`: your tools run on your event loop, and the guard's waiting does not block it. Outside an event loop, `call` runs async tools too. Guarded calls take turns, one at a time, so calls from several threads or tasks are safe.
+
 When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
 
 ### Across runs
