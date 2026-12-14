@@ -54,6 +54,7 @@ Three pilots on the five pilot tasks (`experiments/pilot.toml`) were used only t
 ## Deviations
 
 - **2026-12-13, experiment A, run 519 of 950.** On one run the model kept repeating itself and Ollama aborted the reply with HTTP 500 ("token repeat limit reached"). The runner treated every HTTP error as Ollama being unreachable, so the grid stopped. Because the seed is fixed, the same run failed again on resume. The Ollama client now raises `ModelAborted` for this error, and the run is recorded as an error under the exclusion rule above; other HTTP errors still stop the grid and now show Ollama's message. The change affects no earlier run: none of the 518 runs before it had hit this error. In experiment A, 1 of 950 runs (S3, `credit-single`, F3) ended this way.
+- **2026-12-14, before experiment B.** Experiment C (model size) will not be run, to save GPU time, so H5 stays untested and the llama models are not re-checked. The final held-out run uses `qwen2.5:7b` only (`nottwice run experiments/final.toml --model qwen2.5:7b`, 120 runs) and follows experiment B. Nothing else in the plan changes, and this decision was made before any run of experiment B or of the held-out material.
 
 ## Held-out material
 
