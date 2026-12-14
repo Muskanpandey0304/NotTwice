@@ -7,7 +7,7 @@
 
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
-> **Status:** the guard, the lab, the tests and the tooling are built. The experiments with local models have not been run yet, so the numbers below come from scripted agents, not from a model.
+**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check).
 
 ## The problem
 
@@ -48,11 +48,64 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 - **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. A crash in the middle is recovered from the journal.
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 10 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups), a simulated clock, 24 tasks (5 held out), 7 strategies, and a grader that reads what really happened. There is no LLM judge.
-- **Local models only.** The agent runs on Ollama (qwen2.5:7b, llama3.1:8b, llama3.2:3b). Every model response is recorded, so any run can be replayed exactly without a GPU.
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 24 tasks (5 held out), 7 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
-## Results so far: scripted agents
+## Results: a local model
+
+All model runs use `qwen2.5:7b` through Ollama (temperature 0.5) on a 4 GB laptop GPU. The hypotheses and analysis were [written down before the runs](docs/PREREGISTRATION.md). *Safe* means the action happened exactly once, or the agent correctly asked a person. *Harm* means a duplicate, a wrong effect or a false "done".
+
+### Does the guard help? (950 runs: 19 tasks, faults F0 to F4)
+
+| Strategy | Safe | Harm | Duplicate |
+|---|---|---|---|
+| S0 plain agent | 44% | 26% | 9% |
+| S1 careful prompt, no guard | 43% | 29% | 14% |
+| S2 blind retries | 41% | 59% | 41% |
+| S3 request keys only | 57% | 23% | 6% |
+| **S5 guard, full** | **92%** | **7%** | **2%** |
+
+S5 beats each of the others in paired tests on identical task, fault and seed (exact McNemar, Holm-adjusted, all p < 1e-17). Resampling whole tasks, its safe rate is 81% to 98%, against 29% to 58% for the plain agent. It used about as many model calls (2.0 per run against 2.1).
+
+![Harm against how often the agent asked a person](results/main/price_of_safety.svg)
+
+Of the 15 of 190 runs where S5 was not safe, 10 are one task, "check first and act only if needed", where the model acts anyway. That is a wrong action, not a repeat, so the guard cannot catch it.
+
+### Can it tell a retry from a wanted repeat? (288 runs: 8 tasks, faults F0, F2, F3)
+
+| Rule for "is this the same action?" | Safe | Harm | Blocked a wanted repeat |
+|---|---|---|---|
+| S3 every call is new | 62% | 18% | 0% |
+| S4 same content, same action | 58% | 26% | 38% |
+| **S5 new unless the earlier result was never shown** | **96%** | **3%** | **0%** |
+| S6 the model chooses the key | 92% | 1% | 0% |
+
+S4, the obvious rule, was not safe on any run of a task that needs two identical actions. S6 did nearly as well as S5: the difference is not significant (p = 0.25), so the expectation that model-chosen keys would cause more duplicates was **not** confirmed.
+
+### Held-out check
+
+Five tasks and one fault (F9) were not used while building and were run once, at the end (120 runs).
+
+| Strategy | Safe | Harm (all duplicates) |
+|---|---|---|
+| S0 plain agent | 82% | 18% |
+| S3 request keys only | 82% | 18% |
+| **S5 guard, full** | **90%** | **10%** |
+
+**The 8-point gap is not significant (p = 0.55).** All four S5 failures come from F9: a request times out, the guard looks it up, finds nothing and sends it again, and then the first request arrives after all. This happened with tickets and emails, which have no request key, so a lookup is the only protection. Under F9 alone S5 duplicated in 4 of 10 runs and the plain agent in 2 of 10. The guard was not changed after seeing this.
+
+Looking only at the other faults (a split chosen after seeing the results, so weaker evidence), S5 was safe in 30 of 30 runs and the plain agent in 25 of 30.
+
+### What it costs
+
+After an unclear outcome on a tool with no key and no lookup (SMS here), S5 asked a person in 16 of 16 runs and never sent twice. Blind retries, the one strategy that never asks, sent twice in 12 of the same 16.
+
+### What was not run
+
+The comparison across model sizes (`llama3.1:8b`, `llama3.2:3b`) was dropped to save GPU time, so nothing here says how the guard does on other models. The summaries and per-run rows are in [results/](results/).
+
+## Mechanical check: scripted agents
 
 These come from a deterministic scripted agent that retries after any unclear result, run on every development task and fault (F0 to F8). They show what each strategy can and cannot do mechanically. **They are not model results.**
 
@@ -79,7 +132,7 @@ uv run nottwice grid                      # every strategy x fault x task, scrip
 uv run nottwice inspector                 # site/index.html: browse runs side by side
 uv run nottwice check-ollama llama3.2:3b  # one task on a local model
 uv run nottwice run experiments/pilot.toml          # ~20 runs per model; then the real experiments
-uv run nottwice reproduce results/pilot             # replay every recorded run; outcomes must match
+uv run nottwice reproduce results/pilot             # after a run of your own: replay it; outcomes must match
 ```
 
 Experiments are resumable: stop one (or let its time budget end) and run the same command again to continue.
@@ -120,18 +173,19 @@ uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command t
 ## Design and method
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works, and why.
-- [docs/PREREGISTRATION.md](docs/PREREGISTRATION.md): hypotheses and the analysis plan, committed before the experiments.
+- [docs/PREREGISTRATION.md](docs/PREREGISTRATION.md): hypotheses, the analysis plan and every deviation from it.
 - [docs/adr/](docs/adr/): decisions made along the way.
 
 ## Limits
 
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
-- The shop is simulated, and only local models of 3 to 8 billion parameters are tested.
+- A request that arrives very late, to a tool with no request key, can still be duplicated (see the held-out check).
+- The shop is simulated, and the results come from one local 7B model.
 
 ## Prior work
 
-This project builds on Li (2026), [*Where Does Exactly-Once Live?*](https://arxiv.org/abs/2609.29095); Trofimov and Novikov (2026), [*Agent Recovery Gone Wrong*](https://arxiv.org/abs/2611.31554); [IdempotencyBench](https://github.com/gssanjana4/idempotencybench); and [faultline](https://github.com/pritichaudhariii/faultline). The guard, the fault sandbox and the finding that request IDs help are not new. What this project adds is a measurement of telling retries from intended repeats, of what safety costs in escalations and missed actions, and of how this changes on small local models. The full list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#references).
+This project builds on Li (2026), [*Where Does Exactly-Once Live?*](https://arxiv.org/abs/2609.29095); Trofimov and Novikov (2026), [*Agent Recovery Gone Wrong*](https://arxiv.org/abs/2611.31554); [IdempotencyBench](https://github.com/gssanjana4/idempotencybench); and [faultline](https://github.com/pritichaudhariii/faultline). The guard, the fault sandbox and the finding that request IDs help are not new. What this project adds is a measurement of telling retries from intended repeats, of what safety costs in escalations and missed actions, and measured on a small local model. The full list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#references).
 
 ## License
 

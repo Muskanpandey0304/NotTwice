@@ -239,8 +239,9 @@ def price_of_safety_svg(summary: Mapping[tuple[str, str], Mapping[str, Cell]]) -
     strategy, labelled directly. Lower and further left is better."""
     models = sorted({model for model, _ in summary})
     panel_w, panel_h, gap = 300, 260, 36
-    left, right, top, bottom = 52, 16, 56, 52
-    width = left + len(models) * panel_w + (len(models) - 1) * gap + right
+    left, right, top, bottom = 52, 16, 74, 52
+    plot_width = left + len(models) * panel_w + (len(models) - 1) * gap + right
+    width = max(plot_width, 460)  # the subtitle needs this much, even with one panel
     height = top + panel_h + bottom
     x_max = _nice_max(max((c["escalated"].rate for c in summary.values()), default=0.1) * 1.1)
     y_max = _nice_max(max((c["harm"].rate for c in summary.values()), default=0.1) * 1.1)
@@ -261,7 +262,7 @@ def price_of_safety_svg(summary: Mapping[tuple[str, str], Mapping[str, Cell]]) -
         x0 = left + index * (panel_w + gap)
         parts.append(_panel(summary, model, x0, top, panel_w, panel_h, x_max, y_max))
     parts.append(
-        f'<text class="ink2" x="{left + (width - left - right) / 2}" y="{height - 12}" '
+        f'<text class="ink2" x="{left + (plot_width - left - right) / 2}" y="{height - 12}" '
         'font-size="12" text-anchor="middle">Asked a person (share of runs)</text>'
     )
     parts.append(
