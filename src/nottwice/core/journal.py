@@ -8,8 +8,9 @@ Tables:
              rule reads this.
     calls    one row per tool call the guard received, and what it decided.
 
-Writes commit before the guard sends anything, so a crash can never lose an action that
-may have happened.
+Writes commit before the guard sends anything, and each commit is forced to disk, so
+neither a crash nor a power cut can lose an action that may have happened (as far as the
+disk keeps what it says it has written).
 """
 
 from __future__ import annotations
@@ -122,7 +123,11 @@ class Journal:
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            # A commit is on disk before the guard sends anything, so a power cut cannot
+            # lose an action that may have happened. fullfsync does the same on macOS,
+            # where a plain sync stops at the drive's cache.
+            self._conn.execute("PRAGMA synchronous=FULL")
+            self._conn.execute("PRAGMA fullfsync=ON")
         self._conn.executescript(_SCHEMA)
 
     def close(self) -> None:

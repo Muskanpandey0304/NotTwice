@@ -325,6 +325,19 @@ def test_the_journal_survives_reopening(tmp_path: Path) -> None:
     assert [(a.tool, a.state) for a in actions] == [("pay", State.DONE)]
 
 
+def test_each_commit_is_forced_to_disk(tmp_path: Path) -> None:
+    # A power cut must not lose a record of something already sent. Python cannot cut the
+    # power, so this pins the settings that SQLite's promise depends on.
+    journal = Journal(tmp_path / "j.db")
+
+    def setting(name: str) -> object:
+        return journal._conn.execute(f"PRAGMA {name}").fetchone()[0]
+
+    assert setting("journal_mode") == "wal"
+    assert setting("synchronous") == 2  # FULL
+    assert setting("fullfsync") == 1  # the same on macOS
+
+
 def test_the_journal_refuses_a_duplicate_action_and_bad_transitions() -> None:
     guard, _, _ = make_guard()
     guard.call("pay", PAY)

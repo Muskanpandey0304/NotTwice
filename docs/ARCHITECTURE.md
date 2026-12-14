@@ -161,7 +161,7 @@ The identity rules the lab compares (experiment B):
 
 ### 5.3 Journal and action states
 
-The journal is SQLite in WAL mode (write-ahead logging). It has three tables:
+The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`: every commit is forced to disk before the guard goes on, so a power cut cannot lose the record of a request already sent. This costs a few milliseconds per guarded call. It has three tables:
 
 - `actions`: one row per action identity and occurrence, with its state. `(scope, identity, occurrence)` is unique, so two workers can never create the same action twice; the loser of a race uses the winner's row.
 - `shown`: the last status each agent session was shown for each action. The occurrence rule reads this table.
