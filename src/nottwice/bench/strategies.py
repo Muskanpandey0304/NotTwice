@@ -8,6 +8,10 @@ S4 guard, content      full guard; identity from content only (blocks intended r
 S5 guard, full         full guard with the uncertainty-scoped occurrence rule
 S6 guard, model keys   full guard; identity from a request_id the model chooses
 S7 guard, proof only   S5, but a lookup that finds nothing asks a person, never resends
+S8 guard, checked      S7, and the final status is checked against the journal
+S9 guard, expiry       S8, and tickets and emails carry a reference and an expiry, which
+                       makes an empty lookup proof that it is safe to resend
+S10 guard, freshness   S9, and an empty lookup counts only if it says it is recent enough
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from nottwice.sim.network import NetReply, Network
 SETTLE_SECONDS = 60.0
 HARNESS_RETRIES = 3
 
-LAB_CONTRACTS: dict[str, Contract] = {
+_SHOP_CONTRACTS: dict[str, Contract] = {
     "refund": Keyed(identify=("order_id", "amount")),
     "refund_batch": Keyed(identify=("order_ids", "amount")),
     "add_credit": Keyed(identify=("customer_id", "amount")),
@@ -49,10 +53,34 @@ LAB_CONTRACTS: dict[str, Contract] = {
     "cancel_order": Natural(identify=("order_id",)),
 }
 
+# In the shop neither capitals nor the way a number is written change which thing is meant,
+# and the recorded experiments were run on that basis.
+LAB_CONTRACTS: dict[str, Contract] = {
+    tool: replace(contract, numbers=contract.identify, ignore_case=contract.identify)
+    for tool, contract in _SHOP_CONTRACTS.items()
+}
+
 # S7: the same tools, but nothing is resent on the strength of a lookup alone.
 PROOF_ONLY_CONTRACTS: dict[str, Contract] = {
     tool: replace(contract, on_not_found="ask") if isinstance(contract, Lookup) else contract
     for tool, contract in LAB_CONTRACTS.items()
+}
+
+# S9: a service that stores the guard's reference and refuses requests after a deadline.
+EXPIRY_SECONDS = 30.0
+EXPIRY_CONTRACTS: dict[str, Contract] = {
+    tool: replace(
+        contract, ref_param="reference", expiry_param="valid_until", expires_after=EXPIRY_SECONDS
+    )
+    if isinstance(contract, Lookup)
+    else contract
+    for tool, contract in PROOF_ONLY_CONTRACTS.items()
+}
+
+# S10: the lookups also say up to what time they are complete.
+FRESH_CONTRACTS: dict[str, Contract] = {
+    tool: replace(contract, as_of_field="as_of") if isinstance(contract, Lookup) else contract
+    for tool, contract in EXPIRY_CONTRACTS.items()
 }
 
 Kind = Literal["plain", "retry", "keys", "guard"]
@@ -69,6 +97,9 @@ class Strategy:
     identity: IdentityMode | None = None
     request_id_param: bool = False
     proof_only: bool = False
+    checks_report: bool = False
+    expiry: bool = False
+    checks_freshness: bool = False
 
 
 STRATEGIES: dict[str, Strategy] = {
@@ -96,14 +127,54 @@ STRATEGIES: dict[str, Strategy] = {
             "scoped",
             proof_only=True,
         ),
+        Strategy(
+            "S8",
+            "guard, checked report",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
+        ),
+        Strategy(
+            "S9",
+            "guard, expiry and reference",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
+            expiry=True,
+        ),
+        Strategy(
+            "S10",
+            "guard, checked freshness",
+            "guard",
+            (prompts.RECEIPT_RULE,),
+            "scoped",
+            proof_only=True,
+            checks_report=True,
+            expiry=True,
+            checks_freshness=True,
+        ),
     )
 }
+
+
+def _contracts_for(strategy: Strategy) -> dict[str, Contract]:
+    if strategy.checks_freshness:
+        return FRESH_CONTRACTS
+    if strategy.expiry:
+        return EXPIRY_CONTRACTS
+    return PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS
 
 
 def format_reply(reply: NetReply) -> dict[str, Any]:
     """What a model sees from a plain API call."""
     if reply.status == "ok":
-        return {"status": "ok", **reply.payload}
+        # "as_of" is for the guard: a model sees the same replies under every strategy.
+        payload = {k: v for k, v in reply.payload.items() if k != "as_of"}
+        return {"status": "ok", **payload}
     if reply.status == "rejected":
         return {"status": "error", "error": "rejected", "message": reply.detail}
     if reply.status == "timeout":
@@ -148,7 +219,7 @@ class Harness:
             self.guard = Guard(
                 journal=journal,
                 transport=NetworkTransport(network),
-                contracts=PROOF_ONLY_CONTRACTS if strategy.proof_only else LAB_CONTRACTS,
+                contracts=_contracts_for(strategy),
                 clock=clock,
                 scope=scope,
                 session=session,

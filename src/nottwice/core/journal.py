@@ -8,21 +8,23 @@ Tables:
              rule reads this.
     calls    one row per tool call the guard received, and what it decided.
 
-Writes commit before the guard sends anything, so a crash can never lose an action that
-may have happened.
+Writes commit before the guard sends anything, and each commit is forced to disk, so
+neither a crash nor a power cut can lose an action that may have happened (as far as the
+disk keeps what it says it has written).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .states import UNFINISHED, State, check_transition
+from .states import UNFINISHED, InvalidTransition, State, check_transition
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -52,6 +54,7 @@ CREATE TABLE IF NOT EXISTS shown (
     at        REAL NOT NULL,
     PRIMARY KEY (session, action_id)
 );
+CREATE INDEX IF NOT EXISTS shown_by_action ON shown (action_id);
 CREATE TABLE IF NOT EXISTS calls (
     call_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     scope     TEXT NOT NULL,
@@ -109,16 +112,22 @@ def _row_to_action(row: sqlite3.Row) -> Action:
 
 
 class Journal:
-    """One connection, used by one caller at a time. Callers in several threads must take
-    turns (the MCP proxy holds a lock); several processes may share the file safely."""
+    """One connection. Each operation holds a lock, so several threads may read and write;
+    making a whole guarded call take its turn is the caller's job (GuardedTools and the MCP
+    proxy do). Several processes may share the file safely."""
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
+        self._lock = threading.RLock()  # one thread on the connection at a time
         self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            # A commit is on disk before the guard sends anything, so a power cut cannot
+            # lose an action that may have happened. fullfsync does the same on macOS,
+            # where a plain sync stops at the drive's cache.
+            self._conn.execute("PRAGMA synchronous=FULL")
+            self._conn.execute("PRAGMA fullfsync=ON")
         self._conn.executescript(_SCHEMA)
 
     def close(self) -> None:
@@ -126,13 +135,18 @@ class Journal:
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._conn
-        except BaseException:
-            self._conn.execute("ROLLBACK")
-            raise
-        self._conn.execute("COMMIT")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _rows(self, sql: str, *values: Any) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, values).fetchall()
 
     # ---- actions -------------------------------------------------------------------------
 
@@ -177,32 +191,32 @@ class Journal:
         return self.get(action_id)
 
     def get(self, action_id: str) -> Action:
-        row = self._conn.execute(
-            "SELECT * FROM actions WHERE action_id = ?", (action_id,)
-        ).fetchone()
-        if row is None:
+        rows = self._rows("SELECT * FROM actions WHERE action_id = ?", action_id)
+        if not rows:
             raise KeyError(action_id)
-        return _row_to_action(row)
+        return _row_to_action(rows[0])
 
     def find(self, scope: str, identity: str) -> list[Action]:
-        rows = self._conn.execute(
+        rows = self._rows(
             "SELECT * FROM actions WHERE scope = ? AND identity = ? ORDER BY occurrence",
-            (scope, identity),
-        ).fetchall()
+            scope,
+            identity,
+        )
         return [_row_to_action(row) for row in rows]
 
     def all(self, scope: str) -> list[Action]:
-        rows = self._conn.execute(
-            "SELECT * FROM actions WHERE scope = ? ORDER BY created_at, occurrence", (scope,)
-        ).fetchall()
+        rows = self._rows(
+            "SELECT * FROM actions WHERE scope = ? ORDER BY created_at, occurrence", scope
+        )
         return [_row_to_action(row) for row in rows]
 
     def unfinished(self, scope: str) -> list[Action]:
         marks = ",".join("?" for _ in UNFINISHED)
-        rows = self._conn.execute(
+        rows = self._rows(
             f"SELECT * FROM actions WHERE scope = ? AND state IN ({marks}) ORDER BY created_at",
-            (scope, *(state.value for state in UNFINISHED)),
-        ).fetchall()
+            scope,
+            *(state.value for state in UNFINISHED),
+        )
         return [_row_to_action(row) for row in rows]
 
     def transition(
@@ -245,6 +259,33 @@ class Journal:
             conn.execute(f"UPDATE actions SET {', '.join(sets)} WHERE action_id = ?", values)
         return self.get(action_id)
 
+    def resolve_by_person(self, action_id: str, happened: bool, *, now: float) -> Action:
+        """Record a person's answer for an action that waits for one. Only for that: a
+        program may be working on any other."""
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT state FROM actions WHERE action_id = ?", (action_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(action_id)
+            if State(row["state"]) != State.ESCALATED:
+                raise InvalidTransition(f"the action is {row['state']}, not waiting for a person")
+            new = State.DONE if happened else State.FAILED
+            conn.execute(
+                "UPDATE actions SET state = ?, detail = ?, updated_at = ? WHERE action_id = ?",
+                (new.value, "confirmed by a person", now, action_id),
+            )
+        return self.get(action_id)
+
+    def open_actions(self) -> list[Action]:
+        """Every action whose outcome is not known, in any scope, oldest first."""
+        rows = self._rows(
+            "SELECT * FROM actions WHERE state NOT IN (?, ?) ORDER BY created_at, occurrence",
+            State.DONE.value,
+            State.FAILED.value,
+        )
+        return [_row_to_action(row) for row in rows]
+
     # ---- what each session has been shown ------------------------------------------------
 
     def mark_shown(self, session: str, action_id: str, status: str, now: float) -> None:
@@ -256,11 +297,25 @@ class Journal:
                 (session, action_id, status, now),
             )
 
+    def forget_shown(self, session: str, action_id: str) -> None:
+        """Undo mark_shown: the answer never reached the session."""
+        with self._tx() as conn:
+            conn.execute(
+                "DELETE FROM shown WHERE session = ? AND action_id = ?", (session, action_id)
+            )
+
     def shown_status(self, session: str, action_id: str) -> str | None:
-        row = self._conn.execute(
-            "SELECT status FROM shown WHERE session = ? AND action_id = ?", (session, action_id)
-        ).fetchone()
-        return None if row is None else str(row["status"])
+        rows = self._rows(
+            "SELECT status FROM shown WHERE session = ? AND action_id = ?", session, action_id
+        )
+        return str(rows[0]["status"]) if rows else None
+
+    def delivered_done(self, action_id: str) -> bool:
+        """True if any session was shown this action as done."""
+        rows = self._rows(
+            "SELECT 1 FROM shown WHERE action_id = ? AND status = 'done' LIMIT 1", action_id
+        )
+        return bool(rows)
 
     def record_call(
         self,

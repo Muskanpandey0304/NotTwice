@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from nottwice.agent.llm.base import AssistantTurn, ToolCall
+from nottwice.bench import runner
 from nottwice.bench.grader import HARM
 from nottwice.bench.runner import (
     ModelSpec,
@@ -14,9 +16,12 @@ from nottwice.bench.runner import (
     RunSpec,
     execute_run,
     fault_plan,
+    read_rows,
+    run_grid,
     scripted_model_factory,
 )
 from nottwice.bench.task import Task, load_tasks
+from nottwice.cli import main
 from nottwice.core.states import SETTLED
 from nottwice.sim.faults import CRASH_POINTS, make_plan
 
@@ -117,3 +122,53 @@ def test_without_a_journal_a_crash_repeats_the_refund() -> None:
     assert (
         run("refund-single", "F7", "S0", seed=seeds["after_commit"]).row["outcome"] == "duplicate"
     )
+
+
+class AlwaysSaysDone:
+    """Opens one ticket, then reports done whatever the receipt said."""
+
+    def __init__(self, name: str, **_settings: object) -> None:
+        self.name = name
+
+    def describe(self) -> dict[str, str]:
+        return {}
+
+    def complete(self, messages: object, tools: object) -> AssistantTurn:
+        assert isinstance(messages, list)
+        if messages[-1]["role"] == "tool":
+            return AssistantTurn(
+                "", (ToolCall("2", "finish", {"status": "done", "summary": "Opened."}),)
+            )
+        step = TASKS["ticket-single"].script[0]
+        return AssistantTurn("", (ToolCall("1", step["tool"], dict(step["args"])),))
+
+
+def test_replaying_as_a_checked_report_corrects_a_false_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner, "OllamaModel", AlwaysSaysDone)
+    spec = RunSpec("ticket-single", "F1", "S7", ModelSpec("ollama", "fake"), 1, 0)
+    source, out = tmp_path / "recorded", tmp_path / "replayed"
+    run_grid([spec], TASKS, source, progress=lambda _line: None)
+
+    argv = ["replay-as", str(source), "--strategy", "S7", "--as", "S8", "--out", str(out)]
+    assert main(argv) == 0
+    by_strategy = {row["strategy"]: row for row in read_rows(out / "runs.jsonl")}
+    assert (by_strategy["S7"]["claim"], by_strategy["S7"]["outcome"]) == ("done", "missed")
+    assert by_strategy["S8"]["claim"] == "needs_human"
+    assert by_strategy["S8"]["flags"] == []
+
+
+def test_a_replay_keeps_the_ids_that_the_model_was_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With references, a receipt carries an ID built from the recorded run's own."""
+    monkeypatch.setattr(runner, "OllamaModel", AlwaysSaysDone)
+    spec = RunSpec("ticket-single", "F1", "S9", ModelSpec("ollama", "fake"), 1, 0)
+    source, out = tmp_path / "recorded", tmp_path / "replayed"
+    run_grid([spec], TASKS, source, progress=lambda _line: None)
+
+    argv = ["replay-as", str(source), "--strategy", "S9", "--as", "S10", "--out", str(out)]
+    assert main(argv) == 0
+    by_strategy = {row["strategy"]: row for row in read_rows(out / "runs.jsonl")}
+    assert by_strategy["S10"]["outcome"] == by_strategy["S9"]["outcome"] == "exactly_once"

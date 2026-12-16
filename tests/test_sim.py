@@ -155,3 +155,25 @@ def test_plans_skip_faults_that_do_not_apply() -> None:
     assert make_plan("F6", "refund", 1, rng) is None
     assert make_plan("F8", "send_sms", 1, rng) is None
     assert make_plan("F6", "refund_batch", 1, rng) is not None
+
+
+def test_the_shop_refuses_an_expired_request_and_returns_the_reference() -> None:
+    clock = SimClock()
+    ledger = Ledger()
+    shop = Shop({"customers": [{"id": "C1"}]}, clock, ledger)
+    args = {"customer_id": "C1", "template": "apology", "reference": "a1", "valid_until": 5.0}
+    assert shop.handle("send_email", args, "q1").status == "ok"
+    clock.sleep(6.0)
+    late = shop.handle("send_email", args, "q2")
+    assert late.status == "rejected"
+    assert len(ledger.effects) == 1
+    listed = shop.handle("list_sent_emails", {"customer_id": "C1"}, "q3")
+    assert [item["reference"] for item in listed.payload["items"]] == ["a1"]
+
+
+def test_a_lookup_says_how_far_its_answer_goes() -> None:
+    clock = SimClock()
+    shop = Shop({"customers": [{"id": "C1"}]}, clock, Ledger(), read_lag=90.0)
+    clock.sleep(100.0)
+    listed = shop.handle("find_tickets", {"customer_id": "C1"}, "q1")
+    assert listed.payload["as_of"] == 10.0

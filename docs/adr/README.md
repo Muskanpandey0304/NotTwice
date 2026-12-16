@@ -11,3 +11,10 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0005](0005-recover-text-tool-calls.md) | Read tool calls written as text, cap reply length, time out per run (D15) | accepted |
 | [0006](0006-pilot-prompt-and-receipt-wording.md) | Prompt, reminder and receipt wording from the pilot (D16) | accepted |
 | [0007](0007-resend-only-with-proof.md) | An empty lookup goes to a person unless the contract allows a resend (D17) | accepted |
+| [0008](0008-check-the-final-status.md) | Check the agent's final status against the journal (D18) | accepted |
+| [0009](0009-hints-suggest-never-decide.md) | MCP tool hints suggest contracts and never decide them (D19) | accepted |
+| [0010](0010-resend-after-an-expiry.md) | Resend after an empty lookup when the service enforces an expiry (D20) | accepted |
+| [0011](0011-trust-only-a-recent-empty-lookup.md) | Trust an empty lookup only if it says it is recent enough (D21) | accepted |
+| [0012](0012-replay-only-within-a-named-task.md) | Replay finished actions only within a named task (D22) | accepted |
+| [0013](0013-match-exactly-unless-the-contract-says-otherwise.md) | Match identifying values exactly unless the contract says otherwise (D23) | accepted |
+| [0014](0014-an-unread-lookup-reply-is-not-proof.md) | An unread lookup reply is never taken for "not found" (D24) | accepted |

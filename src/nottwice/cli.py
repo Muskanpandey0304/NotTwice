@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
 import json
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +132,53 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay_as(args: argparse.Namespace) -> int:
+    """Replay one strategy's recorded runs under another, with no model. Works only when
+    both send the model the same requests, for example S7 and S8."""
+    from nottwice.bench.report import build_report
+    from nottwice.bench.runner import ModelSpec, RunSpec, read_rows, run_grid
+    from nottwice.bench.strategies import STRATEGIES
+    from nottwice.bench.task import load_tasks
+
+    if args.to not in STRATEGIES:
+        print(f"unknown strategy {args.to}", file=sys.stderr)
+        return 2
+    source, out = Path(args.results), Path(args.out)
+    rows = read_rows(source / "runs.jsonl")
+    recorded = {}
+    for r in rows:
+        if r["strategy"] != args.strategy or r.get("outcome") == "error":
+            continue
+        model = ModelSpec(**r["model_spec"])
+        spec = RunSpec(r["task"], r["fault"], args.to, model, r["seed"], r["repeat"])
+        recorded[spec] = r["run_id"]
+    if not recorded:
+        print(f"{source} has no {args.strategy} runs to replay", file=sys.stderr)
+        return 2
+    out.mkdir(parents=True, exist_ok=True)
+    if not (out / "runs.jsonl").exists():  # keep the source rows, so the two are paired
+        (out / "runs.jsonl").write_bytes((source / "runs.jsonl").read_bytes())
+    run_grid(
+        list(recorded),
+        load_tasks(include_held_out=True),
+        out,
+        mode="replay",
+        cassettes_from=source,
+        recording_of=recorded.__getitem__,
+    )
+    build_report(out, title=f"{args.to} replayed from the {args.strategy} runs of {source.name}")
+    failed = [
+        r
+        for r in read_rows(out / "runs.jsonl")
+        if r["strategy"] == args.to and r["outcome"] == "error"
+    ]
+    if failed:
+        print(f"{len(failed)} runs could not be replayed: {failed[0]['error']}")
+        return 1
+    print(f"replayed {len(recorded)} runs as {args.to}; report in {out}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from nottwice.bench.report import build_report
 
@@ -217,6 +267,29 @@ def cmd_mcp_shop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_suggest_contracts(args: argparse.Namespace) -> int:
+    from nottwice.adapters.mcp_proxy import list_server_tools
+    from nottwice.adapters.suggest import suggest_contracts
+
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("give the command that starts the MCP server after --", file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else None
+    if out and out.exists():
+        print(f"{out} already exists; not overwriting it", file=sys.stderr)
+        return 2
+    draft = suggest_contracts(list_server_tools(command))
+    if out:
+        out.write_text(draft, encoding="utf-8")
+        print(f"wrote {out}; check every line before using it")
+    else:
+        print(draft, end="")
+    return 0
+
+
 def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_proxy import serve
 
@@ -226,7 +299,73 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     if not command:
         print("give the command that starts the MCP server after --", file=sys.stderr)
         return 2
-    serve(Path(args.contracts), command, journal=Path(args.journal))
+    serve(Path(args.contracts), command, journal=Path(args.journal), task=args.task)
+    return 0
+
+
+def _allow_any_text() -> None:
+    """A redirected Windows stream cannot encode every character. Write those as escapes
+    instead of stopping half way through."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
+def cmd_unresolved(args: argparse.Namespace) -> int:
+    """List what a person has to look at, in every task of a journal."""
+    from nottwice.core import Journal, State
+    from nottwice.core.identity import describe
+
+    if not Path(args.journal).is_file():
+        print(f"no journal at {args.journal}", file=sys.stderr)
+        return 2
+    _allow_any_text()
+    journal = Journal(args.journal)
+    actions = journal.open_actions()
+    journal.close()
+    waiting = [a for a in actions if a.state == State.ESCALATED]
+    print(f"waiting for a person: {len(waiting)}")
+    for action in waiting:
+        since = datetime.fromtimestamp(action.updated_at).strftime("%Y-%m-%d %H:%M")
+        task = "" if action.scope in ("default", "mcp") else f", task {action.scope}"
+        print(f"\n{action.action_id}  {describe(action.tool, action.args, action.args)}")
+        print(f"    since {since}{task}")
+        print(f"    why: {action.detail}")
+    if waiting:
+        where = "" if args.journal == "nottwice.db" else f' --journal "{args.journal}"'
+        print("\nCheck what really happened, then record it with one of:")
+        print(f"    nottwice resolve <id> --done{where}")
+        print(f"    nottwice resolve <id> --not-done{where}")
+    if unfinished := len(actions) - len(waiting):
+        print(
+            f"\nunfinished: {unfinished}. A running program is still settling them, or a "
+            "stopped one will when it starts again."
+        )
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    """Record a person's answer for one action that waits for it."""
+    from nottwice.core import Journal
+    from nottwice.core.identity import describe
+    from nottwice.core.states import InvalidTransition
+
+    if not Path(args.journal).is_file():
+        print(f"no journal at {args.journal}", file=sys.stderr)
+        return 2
+    _allow_any_text()
+    journal = Journal(args.journal)
+    try:
+        action = journal.resolve_by_person(args.action_id, args.done, now=time.time())
+    except KeyError:
+        print(f"no action {args.action_id} in {args.journal}", file=sys.stderr)
+        return 2
+    except InvalidTransition as error:
+        print(error, file=sys.stderr)
+        return 2
+    finally:
+        journal.close()
+    what = "happened" if args.done else "did not happen"
+    print(f"recorded: {describe(action.tool, action.args, action.args)} {what}")
     return 0
 
 
@@ -257,6 +396,15 @@ def build_parser() -> argparse.ArgumentParser:
     reproduce.add_argument("results", help="a results folder with runs.jsonl and runs/")
     reproduce.add_argument("--out", help="where to write the replay (default <results>-replay)")
     reproduce.set_defaults(func=cmd_reproduce)
+
+    replay_as = sub.add_parser(
+        "replay-as", help="replay one strategy's recorded runs under another, with no model"
+    )
+    replay_as.add_argument("results", help="a results folder with runs.jsonl and runs/")
+    replay_as.add_argument("--strategy", required=True, help="the recorded strategy, e.g. S7")
+    replay_as.add_argument("--as", dest="to", required=True, help="the new one, e.g. S8")
+    replay_as.add_argument("--out", required=True, help="results folder for both")
+    replay_as.set_defaults(func=cmd_replay_as)
 
     report = sub.add_parser("report", help="build summary.md, CSV and the figure")
     report.add_argument("results")
@@ -290,6 +438,18 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--num-ctx", type=int, default=8192)
     check.set_defaults(func=cmd_check_ollama)
 
+    unresolved = sub.add_parser("unresolved", help="list the actions that wait for a person")
+    unresolved.add_argument("--journal", default="nottwice.db")
+    unresolved.set_defaults(func=cmd_unresolved)
+
+    resolve = sub.add_parser("resolve", help="record what a person found out about an action")
+    resolve.add_argument("action_id", help="as listed by `nottwice unresolved`")
+    answer = resolve.add_mutually_exclusive_group(required=True)
+    answer.add_argument("--done", action="store_true", help="it happened")
+    answer.add_argument("--not-done", dest="done", action="store_false", help="it did not")
+    resolve.add_argument("--journal", default="nottwice.db")
+    resolve.set_defaults(func=cmd_resolve)
+
     shop = sub.add_parser("mcp-shop", help="serve one task's shop as an MCP server (needs [mcp])")
     shop.add_argument("--task", default="refund-then-email")
     shop.add_argument(
@@ -303,7 +463,19 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp-proxy", help="put the guard in front of an MCP server (needs [mcp])"
     )
     proxy.add_argument("--contracts", required=True, help="TOML file of tool contracts")
+    suggest = sub.add_parser(
+        "suggest-contracts", help="draft contracts from an MCP server's tools (needs [mcp])"
+    )
+    suggest.add_argument("--out", help="write the draft here instead of printing it")
+    suggest.add_argument(
+        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
+    )
+    suggest.set_defaults(func=cmd_suggest_contracts)
     proxy.add_argument("--journal", default="nottwice.db")
+    proxy.add_argument(
+        "--task",
+        help="the one task this proxy serves: a restart then does not repeat what it already did",
+    )
     proxy.add_argument(
         "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
     )

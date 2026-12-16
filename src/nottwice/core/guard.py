@@ -14,8 +14,13 @@ For every call to a guarded tool the guard:
 The occurrence rule ("scoped" identity): a call is a retry of an earlier matching action
 only if this agent session has not yet been shown that action as done. A matching action
 that was shown as done means the new call is deliberate, so it becomes a new occurrence.
-Two matching calls in the same model turn are always two occurrences. Matching actions
-from an earlier session (before a crash and restart) are replayed in order.
+Two matching calls in the same model turn are always two occurrences.
+
+Actions from an earlier session depend on what the scope stands for. If it is one task
+(`scope_is_one_task`, the default), that session is the same task before a crash and
+restart, and its actions are replayed in order. If unrelated runs share the scope, only
+actions whose result never reached a caller are replayed: one that an earlier run was told
+was done is finished, and asking for it again is a new request.
 """
 
 from __future__ import annotations
@@ -27,9 +32,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from .contracts import Blind, Contract, Keyed, Lookup, Natural
-from .identity import action_id_of, canonical_value, describe, identity_of
+from .identity import action_id_of, describe, identity_of
 from .journal import Action, Journal
-from .receipts import Decision, Receipt, make_receipt
+from .lookup import Answer, at, moment, read_reply
+from .receipts import Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
 
 IdentityMode = Literal["scoped", "content", "model_key"]
@@ -80,6 +86,7 @@ class Guard:
         scope: str,
         session: str,
         identity_mode: IdentityMode = "scoped",
+        scope_is_one_task: bool = True,
         model_key_param: str = "request_id",
         on_event: EventHook = _ignore,
     ) -> None:
@@ -90,6 +97,7 @@ class Guard:
         self.scope = scope
         self.session = session
         self.identity_mode = identity_mode
+        self.scope_is_one_task = scope_is_one_task
         self.model_key_param = model_key_param
         self.on_event = on_event
         self._unkeyed_calls = 0
@@ -102,9 +110,16 @@ class Guard:
     def call(self, tool: str, args: Mapping[str, Any], turn: int = 0) -> Receipt:
         contract = self.contracts[tool]
         args = dict(args)
-        model_key = args.pop(self.model_key_param, None)
+        model_key = None
+        if self.identity_mode == "model_key":  # the model names its actions in this argument
+            model_key = args.pop(self.model_key_param, None)
+        # The guard, not the caller, owns keys, references and deadlines.
         if isinstance(contract, Keyed):
-            args.pop(contract.key_param, None)  # the guard, not the caller, owns keys
+            args.pop(contract.key_param, None)
+        if isinstance(contract, Lookup):
+            for name in (contract.ref_param, contract.expiry_param):
+                if name:
+                    args.pop(name, None)
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
 
@@ -158,14 +173,50 @@ class Guard:
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
 
+    def receipt_lost(self, receipt: Receipt) -> None:
+        """Say that the caller never got this receipt, for example because it stopped
+        waiting. The action stays as it is, and asking for it again counts as a retry."""
+        self.journal.forget_shown(self.session, receipt.action_id)
+        self.on_event("guard.receipt_lost", {"action_id": receipt.action_id})
+
     def resolve_by_person(self, action_id: str, happened: bool) -> Action:
         """Record a person's answer for an escalated action."""
-        action = self.journal.get(action_id)
-        new = State.DONE if happened else State.FAILED
-        return self._move(action, new, detail="confirmed by a person")
+        action = self.journal.resolve_by_person(action_id, happened, now=self.clock.now())
+        self.on_event(
+            "guard.state",
+            {
+                "action_id": action_id,
+                "from": State.ESCALATED.value,
+                "to": action.state.value,
+                "detail": action.detail,
+                "attempt": action.attempts,
+            },
+        )
+        return action
 
     def actions(self) -> list[Action]:
         return self.journal.all(self.scope)
+
+    def unresolved(self) -> list[Action]:
+        """Actions whose outcome is not known: a person has to look at them."""
+        return [a for a in self.actions() if a.state not in (State.DONE, State.FAILED)]
+
+    def check_report(self, claimed: str) -> Report:
+        """Check the agent's final status against the journal. A model can say "done"
+        although a receipt said needs_human, so the application should report this status
+        and not the model's. Covers the whole scope: use one scope per task."""
+        labels = []
+        for action in self.unresolved():
+            contract = self.contracts.get(action.tool)
+            identify = contract.identify if contract else tuple(action.args)
+            labels.append(describe(action.tool, action.args, identify))
+        status = "needs_human" if labels else claimed
+        report = Report(status, claimed, tuple(labels))
+        self.on_event(
+            "guard.report",
+            {"claimed": claimed, "status": status, "unresolved": list(report.unresolved)},
+        )
+        return report
 
     # ---- identity and matching ------------------------------------------------------------
 
@@ -173,7 +224,13 @@ class Guard:
         self, tool: str, args: Mapping[str, Any], contract: Contract, model_key: Any
     ) -> str:
         if self.identity_mode != "model_key":
-            return identity_of(tool, args, contract.identify)
+            return identity_of(
+                tool,
+                args,
+                contract.identify,
+                numbers=contract.numbers,
+                ignore_case=contract.ignore_case,
+            )
         if model_key is not None and str(model_key).strip():
             return identity_of(tool, {"request_id": model_key}, ["request_id"])
         self._unkeyed_calls += 1
@@ -189,6 +246,12 @@ class Guard:
                 continue  # same model turn: never a retry
             if self.journal.shown_status(self.session, action.action_id) == "done":
                 continue  # this session knows it happened, so a new call is deliberate
+            if (
+                not self.scope_is_one_task
+                and action.session != self.session
+                and self.journal.delivered_done(action.action_id)
+            ):
+                continue  # an earlier, unrelated run knew it happened: this is a new request
             return action, self._kind(action)
         return None, "new"
 
@@ -264,6 +327,13 @@ class Guard:
         args = dict(action.args)
         if isinstance(contract, Keyed) and action.idem_key:
             args[contract.key_param] = action.idem_key
+        if isinstance(contract, Lookup):
+            if contract.ref_param:
+                args[contract.ref_param] = action.action_id
+            if contract.expiry_param:
+                sent = action.last_sent_at
+                sent = self.clock.now() if sent is None else sent
+                args[contract.expiry_param] = sent + contract.expires_after
         reply = self.transport.send(action.tool, args)
         if reply.status == "ok":
             return self._move(action, State.DONE, result=reply.payload, detail="")
@@ -287,12 +357,24 @@ class Guard:
                 action = self._resend(action, contract)
             elif isinstance(contract, Lookup):
                 action = self._move(action, State.CHECKING)
-                found, item = self._check(action, contract)
-                if found == "error":
+                answer = self._check(action, contract)
+                if answer.verdict == "error":
                     return self._move(action, State.ESCALATED, detail="lookup failed")
-                if found == "found":
-                    action = self._move(action, State.DONE, result=item, detail="found by lookup")
-                elif contract.on_not_found == "ask":
+                if answer.verdict == "unsure":
+                    return self._move(
+                        action, State.ESCALATED, detail=f"the lookup cannot tell: {answer.why}"
+                    )
+                if answer.verdict == "stale":
+                    return self._move(
+                        action,
+                        State.ESCALATED,
+                        detail="the lookup cannot show that it is up to date",
+                    )
+                if answer.verdict == "found":
+                    action = self._move(
+                        action, State.DONE, result=dict(answer.item), detail="found by lookup"
+                    )
+                elif not contract.may_resend:
                     return self._move(
                         action,
                         State.ESCALATED,
@@ -310,28 +392,32 @@ class Guard:
                 )
         return action
 
-    def _check(
-        self, action: Action, contract: Lookup
-    ) -> tuple[Literal["found", "absent", "error"], dict[str, Any]]:
+    def _check(self, action: Action, contract: Lookup) -> Answer:
+        """Look the action up once the settle time has passed. "absent" means not found in an
+        answer that may be trusted; "stale" means no answer was recent enough for that."""
         now = self.clock.now()
-        due = action.last_sent_at if action.last_sent_at is not None else now
-        due += contract.settle_seconds
+        sent = action.last_sent_at if action.last_sent_at is not None else now
+        due = sent + contract.settle_seconds
         if due > now:
             self.clock.sleep(due - now)
+        # The last moment the request could have taken effect.
+        ran_by = contract.expires_after if contract.expiry_param else contract.settle_seconds
+        cutoff = sent + ran_by + contract.clock_skew_seconds
         lookup_args = {name: action.args.get(name) for name in contract.lookup_args}
-        reply = self.transport.send(contract.lookup_tool, lookup_args)
-        if reply.status != "ok":
-            return "error", {}
-        since = (action.first_sent_at or 0.0) - contract.clock_skew_seconds
-        items = reply.payload.get("items", [])
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            same = all(
-                canonical_value(item.get(name)) == canonical_value(action.args.get(name))
-                for name in contract.identify
-            )
-            stamp = item.get(contract.time_field)
-            if same and isinstance(stamp, int | float) and stamp >= since:
-                return "found", item
-        return "absent", {}
+        behind = 0.0
+        for look in range(contract.max_looks):
+            if look:
+                self.clock.sleep(min(behind + 1.0, contract.settle_seconds))
+            reply = self.transport.send(contract.lookup_tool, lookup_args)
+            if reply.status != "ok":
+                return Answer("error")
+            answer = read_reply(action, contract, reply.payload)
+            if answer.verdict == "found" or contract.as_of_field is None:
+                return answer
+            as_of = moment(at(reply.payload, contract.as_of_field))
+            if as_of is None:
+                break
+            behind = cutoff - as_of.seconds
+            if behind <= 0:
+                return answer
+        return Answer("stale")

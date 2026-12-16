@@ -69,3 +69,62 @@ All 190 S7 runs finished, with no run errors. Full tables: [results/main-s7/summ
 As expected, the safe rate was lower: all 10 runs that stopped being safe are under F1, 9 as
 unneeded questions and 1 where the model reported "done" after `needs_human`. Three F3
 duplicates became correct questions. Exact McNemar p = 0.092, not significant.
+
+## Third test: reference and expiry (S9)
+
+Written on 2026-12-14, before S9 had been run with a model. S9 is S8 for a service that helps:
+tickets and emails carry the guard's action ID, and a request that arrives more than 30 s after
+it was sent is refused. A lookup at 60 s that finds nothing is then proof, and the guard resends.
+`experiments/followup-s9.toml` (96 runs) and `experiments/main-s9.toml` (190 runs) run S9 only,
+paired with the runs already recorded.
+
+This assumes a service that can do both, and lookups that show a write within 30 s of it.
+
+Expectations: no duplicates under F0 to F4 and F9, which follows almost directly from the
+assumption; fewer questions and more tasks done exactly once than S8. Where lookups lag (F8, not
+in these two tests) S9 should be worse than S7: the scripted grid already shows 9% duplicates
+against 5%. If a service can accept idempotency keys, that is better than either.
+
+### Results of the third test
+
+All 96 and 190 S9 runs finished, with no run errors. Full tables:
+[follow-up](../results/followup-s9/summary.md), [experiment A](../results/main-s9/summary.md).
+
+| | Follow-up S8 | Follow-up S9 | Experiment A S8 | Experiment A S9 |
+|---|---|---|---|---|
+| Safe | 83% | 100% | 88% | 94% |
+| Exactly once | 61% | 100% | 78% | 85% |
+| Duplicates | 0 | 0 | 0 | 0 |
+| Asked a person | 39% | 0% | 16% | 9% |
+
+The expectations held. In the follow-up every planned fault fired: the shop refused all 16 late
+redeliveries and the guard resent all 16 lost requests. In experiment A the questions left are
+about SMS (16 runs) and one keyed refund or credit, not about tickets or emails. These numbers
+depend on the service enforcing the expiry, and S9 was not run with a model under stale lookups.
+
+## Fourth test: stale lookups
+
+Written on 2026-12-14, before any model run of these tasks under F8. The model tests so far left
+out F8, where lookups lag 90 s behind writes, longer than the 60 s settle time. S10 is S9 plus
+one check: the lookup says up to what time it is complete, and an empty answer that is older than
+the request's expiry is read again, at most twice more, and then left to a person.
+`experiments/stale.toml`: S5, S7, S9 and S10, fault F8, the 8 follow-up tasks, 2 repeats (64 runs).
+
+Expectations: S5 and S9 duplicate; S7 asks a person; S10 finds the action on a second look, with
+no duplicate and no question. The fake shop reports the time truthfully, so this follows from the
+design; the run checks it with a model. Replaying the S9 runs of the earlier tests as S10 gives
+the same outcomes, effects and model calls in all 286, so the check acts only on stale answers.
+
+### Results of the fourth test
+
+All 64 runs finished, with no run errors. Full tables: [results/stale/summary.md](../results/stale/summary.md).
+
+| 16 runs each | S5 | S7 | S9 | S10 |
+|---|---|---|---|---|
+| Duplicates | 16 | 0 | 16 | 0 |
+| Asked a person | 0 | 9 | 0 | 0 |
+| Exactly once | 0 | 7 | 0 | 16 |
+
+The expectations held. The fault fired in all 64 runs. S10 read the lookup twice in all of its
+16 runs and resent nothing; S5 and S9 read once and resent. In S7's 7 "exactly once" runs the
+model said "done" after `needs_human` and happened to be right.

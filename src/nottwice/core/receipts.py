@@ -34,6 +34,23 @@ class Receipt:
         return data
 
 
+@dataclass(frozen=True)
+class Report:
+    """A task's final status, checked against the journal.
+
+    `claimed` is what the agent said. `status` is what the application should report: it is
+    "needs_human" whenever an action's outcome is still unknown, whatever the agent said.
+    """
+
+    status: str
+    claimed: str
+    unresolved: tuple[str, ...] = ()
+
+    @property
+    def corrected(self) -> bool:
+        return self.status != self.claimed
+
+
 def status_of(state: State) -> ReceiptStatus:
     if state == State.DONE:
         return "done"

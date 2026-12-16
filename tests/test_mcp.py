@@ -2,7 +2,8 @@
 
 A naive client retries a refund after an error. Talking to the shop directly, the customer
 is refunded twice. Through the proxy, the guard settles the lost reply itself and the
-refund happens once.
+refund happens once. The last tests put the proxy in front of an ordinary typed server,
+and have a client give up on a slow call.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +19,10 @@ import pytest
 pytest.importorskip("mcp")
 
 import anyio
-from mcp import ClientSession, StdioServerParameters, stdio_client
+from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
+
+from nottwice.adapters.contracts_file import contract_from
+from nottwice.adapters.mcp_proxy import number_arguments, refusal_of, reply_from
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
@@ -67,3 +72,151 @@ def test_through_the_proxy_the_refund_happens_once(tmp_path: Path) -> None:
     assert json.loads(result["first"])["status"] == "done"
     assert result["refunded"] == "10.00"
     assert "idempotency_key" not in result["refund_args"]  # the guard owns keys
+
+
+def _typed_proxy(tmp_path: Path, delay: float = 0.0) -> tuple[StdioServerParameters, Path]:
+    """The proxy in front of the typed server, and the file that server logs refunds in."""
+    log, contracts = tmp_path / "refunds.txt", tmp_path / "contracts.toml"
+    contracts.write_text('[tools.refund]\nkind = "blind"\nidentify = ["order_id", "amount"]\n')
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            *("-m", "nottwice.cli", "mcp-proxy", "--contracts", str(contracts)),
+            *("--journal", str(tmp_path / "journal.db"), "--"),
+            *(sys.executable, str(ROOT / "tests" / "typed_server.py"), str(log), str(delay)),
+        ],
+    )
+    return params, log
+
+
+async def _refund_through_proxy(
+    tmp_path: Path, delay: float, patience: list[float]
+) -> tuple[list[Any], dict[str, Any], str]:
+    """Call `refund` once for each entry of `patience`, the seconds the client waits for an
+    answer. Returns the answers (None where the client gave up), the tools as listed, and the
+    server's log of refunds made."""
+    params, log = _typed_proxy(tmp_path, delay)
+    answers: list[Any] = []
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+        for seconds in patience:
+            try:
+                answers.append(
+                    await session.call_tool("refund", REFUND, read_timeout_seconds=seconds)
+                )
+            except MCPError:
+                answers.append(None)
+        answers.append(await session.call_tool("get_order", {"order_id": "1042"}))
+    return answers, tools, log.read_text()
+
+
+def test_a_guarded_call_to_a_typed_server_is_answered(tmp_path: Path) -> None:
+    (first, read), tools, log = anyio.run(_refund_through_proxy, tmp_path, 0.0, [30.0])
+    assert json.loads(_text(first))["status"] == "done"
+    assert log == "1042 10\n"
+    # A receipt is not the tool's own output, so the guarded tool must not promise that.
+    assert tools["refund"].output_schema is None
+    # Tools the guard does not handle pass through unchanged.
+    assert tools["get_order"].output_schema is not None
+    assert read.structured_content == {"order_id": "1042"}
+
+
+def test_a_client_that_gives_up_and_tries_again_refunds_once(tmp_path: Path) -> None:
+    (first, second, _), _, log = anyio.run(_refund_through_proxy, tmp_path, 1.5, [0.5, 30.0])
+    assert first is None
+    receipt = json.loads(_text(second))
+    assert receipt["status"] == "done"
+    assert receipt["occurrence"] == 1  # the same action, not a second one
+    assert log == "1042 10\n"
+
+
+def test_a_call_the_server_would_refuse_is_not_sent(tmp_path: Path) -> None:
+    async def client(params: StdioServerParameters) -> list[dict[str, Any]]:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            short = await session.call_tool("refund", {"order_id": "1042"})
+            full = await session.call_tool("refund", REFUND)
+            return [json.loads(_text(short)), json.loads(_text(full))]
+
+    params, log = _typed_proxy(tmp_path)
+    short, full = anyio.run(client, params)
+    assert short["status"] == "not_done"  # not "needs_human": nothing was sent
+    assert "amount" in short["note"]
+    assert full["status"] == "done"
+    assert log.read_text() == "1042 10\n"
+
+
+def test_the_proxy_knows_from_the_schema_which_arguments_are_numbers(tmp_path: Path) -> None:
+    async def client(params: StdioServerParameters) -> dict[str, Any]:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            with pytest.raises(MCPError):
+                await session.call_tool("refund", REFUND, read_timeout_seconds=0.5)
+            again = await session.call_tool("refund", {**REFUND, "amount": "10.00"})
+            return dict(json.loads(_text(again)))
+
+    params, log = _typed_proxy(tmp_path, 1.5)
+    receipt = anyio.run(client, params)
+    assert (receipt["status"], receipt["occurrence"]) == ("done", 1)
+    assert log.read_text() == "1042 10\n"
+
+
+async def _refund_once(command: list[str]) -> str:
+    """One refund through `command`, then what the shop says has been refunded."""
+    params = StdioServerParameters(command=command[0], args=command[1:])
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        await session.call_tool("refund", REFUND)
+        order = json.loads(_text(await session.call_tool("get_order", {"order_id": "1042"})))
+        return str(order["order"]["refunded"])
+
+
+@pytest.mark.parametrize(("task", "second_run"), [([], "10.00"), (["--task", "ticket-7"], "0.00")])
+def test_a_later_proxy_run_replays_only_the_same_task(
+    tmp_path: Path, task: list[str], second_run: str
+) -> None:
+    contracts = str(ROOT / "examples" / "shop_contracts.toml")
+    proxy = [
+        *(sys.executable, "-m", "nottwice.cli", "mcp-proxy", "--contracts", contracts),
+        *("--journal", str(tmp_path / "journal.db"), *task, "--", *SHOP),
+    ]
+    # Each run starts a new shop, so the figure is what that run really did.
+    assert anyio.run(_refund_once, proxy) == "10.00"
+    assert anyio.run(_refund_once, proxy) == second_run
+
+
+def test_a_bare_json_list_from_a_server_stays_a_list() -> None:
+    answer = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text='[{"id": "T-1"}]')],
+        is_error=False,
+        structured_content=None,
+    )
+    assert reply_from(answer).payload == {"result": [{"id": "T-1"}]}
+
+
+def test_only_arguments_the_schema_calls_numbers_are_read_as_numbers() -> None:
+    properties = {
+        "a": {"type": "number"},
+        "b": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "c": {"type": ["number", "null"]},
+        "d": {"type": "string"},
+        "e": {"anyOf": [{"type": "number"}, {"type": "string"}]},
+        "f": True,  # valid JSON Schema too
+    }
+    assert number_arguments({"properties": properties}) == {"a", "b", "c"}
+
+
+def test_unknown_arguments_are_refused_only_where_the_schema_allows_no_others() -> None:
+    schema = {"properties": {"a": {}}, "required": ["a"]}
+    assert refusal_of(schema, {"a": 1, "b": 2}) is None
+    assert "b" in str(refusal_of({**schema, "additionalProperties": False}, {"a": 1, "b": 2}))
+
+
+@pytest.mark.parametrize(
+    "mistake", [{"item_fields": {"subject": "title"}}, {"numbers": ["amout"]}, {"kind": "x"}]
+)
+def test_a_mistake_in_a_contracts_file_names_the_tool(mistake: dict[str, Any]) -> None:
+    raw = {"kind": "lookup", "identify": ["amount"], "lookup_tool": "f", "settle_seconds": 5}
+    with pytest.raises(ValueError, match=r"^tool create: "):
+        contract_from("create", raw | mistake)

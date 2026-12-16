@@ -54,7 +54,7 @@ All lab parts share one simulated clock. Every part appends to one event log per
 
 1. The runner loads a task, a fault plan, a strategy, a model and a seed.
 2. The agent (a local model, or a script in tests) reads the task and calls tools.
-3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S7 it is the guard.
+3. Every call passes through the strategy's harness. For the baseline strategies this is a plain call or a simple retry loop; for S4 to S10 it is the guard.
 4. The guard writes the intended action to its journal, then sends the request over the simulated network.
 5. The fault injector decides, from the seed, whether the request arrives, when it takes effect, and whether the reply comes back.
 6. The shop applies real effects and writes each one to the ledger. Only the grader reads the ledger.
@@ -95,7 +95,7 @@ nottwice/
 │   ├── bench/
 │   │   ├── tasks/            # dev.toml (19), heldout.toml (5), followup.toml (8)
 │   │   ├── task.py           # loading tasks
-│   │   ├── strategies.py     # S0 to S7, the lab's contracts, the harness
+│   │   ├── strategies.py     # S0 to S10, the lab's contracts, the harness
 │   │   ├── grader.py
 │   │   ├── runner.py         # one run; resumable grids; recordings
 │   │   ├── experiments.py    # experiment configs
@@ -119,17 +119,19 @@ Each guarded tool declares what it allows. This is the most important input: the
 | Contract | Meaning | Lab examples | When the outcome is unknown, the guard... |
 |---|---|---|---|
 | `Keyed` | The server ignores a repeated request ID | refund, add credit | retries with the same ID, with backoff, up to 6 sends; then escalates. A later call for the same action earns a fresh try, because resending with the same key is always safe. |
-| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time* and looks it up. Found means done. Not found goes to a person, or is resent once if the contract says `on_not_found="resend"` ([ADR 0007](adr/0007-resend-only-with-proof.md)) |
+| `Lookup` | No ID, but the result can be looked up; lookups may lag behind writes | create ticket, send email | waits for the tool's declared *settle time* and looks it up. Found means done. Not found goes to a person, or is resent once if the contract says `on_not_found="resend"` ([ADR 0007](adr/0007-resend-only-with-proof.md)). If the contract names a reference and an expiry that the service enforces, not found is proof and it is resent ([ADR 0010](adr/0010-resend-after-an-expiry.md)). If the lookup says how recent it is, an empty answer counts only when it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) |
 | `Blind` | No ID and no lookup | send SMS | does not resend; asks a person |
 | `Natural` | Doing it again changes nothing | set delivery address, cancel order | retries like `Keyed` |
 
 A `Lookup` tool with no known settle time must be declared `Blind`. This follows Li (2026), who proves that checking alone cannot give exactly-once behaviour without a bound on how long a request can stay in flight. A lookup counts an item as this action's effect only if its fields match and its time is not earlier than the action's first send, so earlier occurrences of the same action are not mistaken for this one.
 
+The contract also says how to read the reply: `items_field`, `item_fields` and `time_field`, with a dot for one level down. Times may be seconds or milliseconds since 1970, or ISO 8601 text with a time zone. A reply that cannot be read for certain is never taken as "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)).
+
 ### 5.2 Action identity: retry or intended repeat?
 
 This is the central design problem. When a call arrives, the guard must decide whether it is a new action or a retry of an earlier one.
 
-**Step 1: canonical form.** Each contract names the *identifying fields* of an action; for a refund these are `order_id` and `amount`. The guard normalises them: number formats (`"10"`, `10.0` and `"$10.00"` are the same amount), and case and spaces in IDs. Free-text fields such as a ticket subject are left out, because models reword them between attempts.
+**Step 1: canonical form.** Each contract names the *identifying fields* of an action; for a refund these are `order_id` and `amount`. Their values must match exactly, apart from spaces and the way a number is written (`10`, `10.0` and `"10"`). A contract can loosen this field by field: `numbers` reads text as a number (`"$10.00"` is 10), and `ignore_case` ignores capitals. The adapters set `numbers` for arguments declared as numbers ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)). Free-text fields such as a ticket subject are left out, because models reword them between attempts.
 
 **Step 2: occurrence.** Two calls with the same canonical form can still be two different actions. NotTwice uses an *uncertainty-scoped* rule:
 
@@ -141,7 +143,8 @@ This is the central design problem. When a call arrives, the guard must decide w
 | This session was shown "done" | a new occurrence | the session knows it happened, so a second call is deliberate (or a model mistake, which we measure) |
 | Definitely failed (rejected as invalid) | a new attempt with a new key | nothing happened, so repeating is safe |
 | Made in the same model turn | a new occurrence | nothing has failed yet, so neither can be a retry |
-| Made by an earlier session, before a crash and restart | replayed in order: the new session's first matching call maps to occurrence 1, its second to occurrence 2, and so on | the restarted agent repeats the task from the start |
+| Made by an earlier session of the same named task, before a crash and restart | replayed in order: the new session's first matching call maps to occurrence 1, its second to occurrence 2, and so on | the restarted agent repeats the task from the start |
+| No task named, and an earlier run was shown "done" | a new occurrence | that request is finished, and nothing says this run is the same task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) |
 
 **When the rule guesses wrong.** Suppose the task needs two credits and the first one's outcome is still unknown. The model's second call is treated as a retry, and the receipt says: *"This repeats your earlier call. That action was carried out once; nothing new was done. If you want another one, call the tool again."* The next call is then a new occurrence. So a wrong guess costs one extra model turn instead of a duplicate or a blocked action, provided the model reads the receipt. Whether models do is one of the things we measure.
 
@@ -158,7 +161,7 @@ The identity rules the lab compares (experiment B):
 
 ### 5.3 Journal and action states
 
-The journal is SQLite in WAL mode (write-ahead logging). It has three tables:
+The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`: every commit is forced to disk before the guard goes on, so a power cut cannot lose the record of a request already sent. This costs a few milliseconds per guarded call. It has three tables:
 
 - `actions`: one row per action identity and occurrence, with its state. `(scope, identity, occurrence)` is unique, so two workers can never create the same action twice; the loser of a race uses the winner's row.
 - `shown`: the last status each agent session was shown for each action. The occurrence rule reads this table.
@@ -193,6 +196,8 @@ stateDiagram-v2
 A crash before step 1 leaves no record and nothing was sent, so the restarted agent simply calls again. A crash after step 1 leaves an action that may or may not have been sent; recovery marks it `UNKNOWN` and settles it by its contract. For `Blind` tools this can cost an escalation that was not strictly needed (the crash came before the send). We accept and count that cost. The alternative, writing after sending, can lose track of an action that did happen.
 
 **Recovery.** On start, every `SENDING`, `CHECKING` or `UNKNOWN` action is settled by its contract *before* the agent may act again (`Guard.recover()`).
+
+**A person's answer.** `nottwice unresolved` lists what waits for one, and `nottwice resolve` or `GuardedTools.resolve` records it. Only an `ESCALATED` action can be resolved: a running program may be working on any other.
 
 ### 5.4 Receipts
 
@@ -243,7 +248,7 @@ tools.recover()  # once at start-up
 receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
 ```
 
-A tool reports what happened by how it returns: a value means done; `ToolRejected` means definitely not done; `TimeoutError` or any other exception means the outcome is unknown.
+A tool reports what happened by how it returns: a value means done; `ToolRejected` means definitely not done; `TimeoutError` or any other exception means the outcome is unknown. Arguments are checked against the function's signature before the call, so a call that could never work is `not_done` at once and not an unknown outcome.
 
 As an MCP proxy, with no change to the client or the server:
 
@@ -251,7 +256,7 @@ As an MCP proxy, with no change to the client or the server:
 nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP server>
 ```
 
-The proxy passes the tool list through, hiding the idempotency key of `Keyed` tools, and guards each call to a tool named in the contracts file (see `examples/shop_contracts.toml`). An upstream error whose text starts with `rejected:` means nothing happened; any other error, or no answer within 30 seconds, is an unknown outcome. The proxy calls `recover()` when it starts.
+The proxy passes the tool list through, hiding the idempotency key of `Keyed` tools, and guards each call to a tool named in the contracts file (see `examples/shop_contracts.toml`). A guarded call that the server's input schema rules out is not sent. An upstream error whose text starts with `rejected:` means nothing happened; any other error, or no answer within 30 seconds, is an unknown outcome. The proxy calls `recover()` when it starts.
 
 ## 6. The lab
 
@@ -389,6 +394,9 @@ One static HTML page (`nottwice inspector`), with no server and no extra package
 | S5 | NotTwice, full | full guard with uncertainty-scoped identity |
 | S6 | NotTwice, model keys | full guard; identity from a `request_id` the model chooses |
 | S7 | NotTwice, proof-only resend | S5, but an empty lookup goes to a person. S0 to S6 are run with lookup contracts that resend once |
+| S8 | NotTwice, checked report | S7, and the final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) |
+| S9 | NotTwice, expiry and reference | S8, with tickets and emails carrying a reference and a 30 s expiry the shop enforces ([ADR 0010](adr/0010-resend-after-an-expiry.md)) |
+| S10 | NotTwice, checked freshness | S9, and an empty lookup older than the request's expiry is read again, then left to a person ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) |
 
 S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the journal, lookups and escalation add beyond keys.
 
@@ -397,7 +405,7 @@ S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the jou
 | Layer | What it checks |
 |---|---|
 | Unit | canonical forms, each contract, the occurrence rule, the journal, the shop, every fault, the grader, the statistics |
-| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5, S6 and S7. Invariants: S7 never resends to a `Lookup` tool; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
+| Property-based (Hypothesis) | random tasks, faults, seeds and agents under S5 to S10. Invariants: S7 and S8 never resend to a `Lookup` tool; S8 and S9 never end as done or not done while an action is unresolved; S9 duplicates a `Lookup` tool only on double delivery or a lookup that lags past the settle time, and S10 only on double delivery; never a wrong effect; a duplicate only where no client-side guard can stop one (double delivery to a tool without keys, a lookup slower than its settle time); every action ends settled; a `Blind` tool is sent once per occurrence |
 | Crash points | every development task, every crash point, both scripted agents: S5 never causes harm and leaves every action settled; a file journal is reopened after the crash |
 | Golden grid | the full scripted grid on development tasks and faults (about 2,000 runs); outcome counts are stored and CI fails if any change |
 | Import boundary | `core` imports only the standard library and itself; `sim` imports nothing from `core`, `agent` or `bench` |
@@ -437,11 +445,18 @@ All model runs use local models through Ollama. No paid API is used.
 | D15 | Read tool calls written as text; cap reply length; time out per run ([ADR 0005](adr/0005-recover-text-tool-calls.md)) | the pilot showed Llama 3.1 writing calls as text, and one endless reply stopping the grid | recovery is a harness choice; it is counted and applied the same to every strategy |
 | D16 | Prompt says "do only what the task asks"; the reminder asks for `finish` if done; receipts say "do not call it again" ([ADR 0006](adr/0006-pilot-prompt-and-receipt-wording.md)) | the pilot showed extra unrequested actions and repeats caused by the old reminder | the guard's receipts carry an instruction the baselines' replies do not; that is part of the design being measured |
 | D17 | An empty lookup goes to a person unless the contract allows a resend ([ADR 0007](adr/0007-resend-only-with-proof.md)) | an empty lookup cannot show that a late request will never arrive | more questions for people, some unneeded |
+| D18 | The final status is checked against the journal ([ADR 0008](adr/0008-check-the-final-status.md)) | a model can report "done" after a receipt said `needs_human` | a claim that happens to be right is also turned into a question |
+| D19 | MCP tool hints only suggest contracts; a draft starts every write as `Blind` ([ADR 0009](adr/0009-hints-suggest-never-decide.md)) | the specification says hints are untrusted | a person has to loosen each tool |
+| D20 | A `Lookup` tool may carry a reference and an enforced expiry ([ADR 0010](adr/0010-resend-after-an-expiry.md)) | after the expiry an empty lookup is proof, so a lost request needs no person | needs the service's help, and lookups that are not stale |
+| D21 | An empty lookup counts only if it says it is recent enough ([ADR 0011](adr/0011-trust-only-a-recent-empty-lookup.md)) | a lagging lookup looks the same as "it never happened" | the service must report the time; the guard waits longer |
+| D22 | Finished actions are replayed only within a named task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) | one scope for every run turned a later, wanted action into a silent "done" | without a name, a restarted task can repeat what the agent was already told |
+| D23 | Identifying values match exactly unless the contract says otherwise ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)) | loose matching took two real things for one, so the second could be held back | a retry that rewrites a value is a new action |
+| D24 | An unread lookup reply is never taken for "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)) | another reply format counted as nothing found, and could be resent | a service the guard cannot read asks a person |
 
 ## 11. Known limits
 
 - The guard is only as safe as the tool contract. After an unknown outcome, `Blind` tools need a person. We report how often that happens.
-- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). A `Lookup` tool that allows a resend relies on the declared settle time; when real delays exceed it (F3 tails, F8, F9), duplicates can still happen, and the lab measures how often. The default does not resend.
+- Checking cannot guarantee exactly-once behaviour without a known delay bound (Li, 2026). A `Lookup` tool that allows a resend relies on the declared settle time; when real delays exceed it (F3 tails, F8, F9), duplicates can still happen, and the lab measures how often. The default does not resend. Lookup lag (F8) is caught when the lookup reports how recent it is (`as_of_field`).
 - No client-side guard stops the network delivering a request twice to a tool without keys (F5). Only the server can.
 - In one study, duplicates were about two-thirds of harmful recoveries. The rest, such as wrong first-time writes and deletions, are out of scope (Trofimov and Novikov, 2026).
 - The shop is simulated. Its faults follow common failure types; they are not measured from a real system.

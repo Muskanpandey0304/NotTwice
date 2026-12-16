@@ -14,12 +14,43 @@ with proof: a Keyed server ignores the second copy, and for a Lookup tool the de
 `on_not_found="ask"`, which gives the decision to a person. Set "resend" only when the
 service guarantees that a request older than `settle_seconds` can no longer run, or when a
 duplicate is cheaper than asking.
+
+A Lookup tool can make "not found" into proof, if the service cooperates:
+
+- `ref_param`: the guard sends its own action ID in this argument and the service stores it,
+  so a lookup finds exactly this action and not a similar one.
+- `expiry_param`: the guard sends a deadline (seconds on the guard's clock) in this argument
+  and the service refuses a request that arrives after it. A lookup made `settle_seconds`
+  after sending, which is after the deadline, then settles the question: found means done,
+  and not found is safe to resend. `settle_seconds - expires_after` must cover clock skew
+  and the delay before a write shows up in lookups.
+- `as_of_field`: the lookup reply says, in this field, up to what time (on the guard's clock)
+  it is complete. An empty answer then counts only if it is newer than the last moment the
+  request could have run. An older one is read again, up to `max_looks` times in all, and
+  after that a person decides. Without this field the guard has to trust that lookups are
+  never later than the settle time.
+
+A lookup reply is expected to hold a list under `items_field`, each item with a
+`time_field` and the identifying fields. `item_fields` gives the name an item uses where it
+differs from the argument's. A reply that cannot be read goes to a person (see lookup.py).
+
+Every contract names the arguments that identify an action (`identify`). Their values must
+match exactly, apart from spaces and the way a number is written. `numbers` names those of
+them that are quantities even when given as text ("10.00"), and `ignore_case` those where
+capitals do not matter (see identity.py).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Literal
+
+
+def _check_loose_fields(identify: tuple[str, ...], *loose: tuple[str, ...]) -> None:
+    unknown = [name for names in loose for name in names if name not in identify]
+    if unknown:
+        raise ValueError(f"not in identify: {', '.join(unknown)}")
 
 
 @dataclass(frozen=True)
@@ -28,8 +59,13 @@ class Keyed:
     key_param: str = "idempotency_key"
     max_attempts: int = 6
     backoff_seconds: float = 2.0
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "keyed"
+
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
 
 
 @dataclass(frozen=True)
@@ -42,21 +78,49 @@ class Lookup:
     clock_skew_seconds: float = 0.0
     max_attempts: int = 2
     on_not_found: Literal["ask", "resend"] = "ask"
+    ref_param: str | None = None
+    expiry_param: str | None = None
+    expires_after: float = 0.0
+    as_of_field: str | None = None
+    max_looks: int = 3
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
+    items_field: str = "items"  # where the lookup reply has its list
+    item_fields: Mapping[str, str] = field(default_factory=dict)  # argument -> name in an item
 
     kind = "lookup"
 
     def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        held = (*self.identify, self.ref_param)
+        unknown = [name for name in self.item_fields if name not in held]
+        if unknown:
+            raise ValueError(f"item_fields names no identifying field: {', '.join(unknown)}")
         if self.settle_seconds <= 0:
             raise ValueError("a Lookup contract needs a positive settle time; otherwise use Blind")
         if self.on_not_found not in ("ask", "resend"):
             raise ValueError(f"on_not_found must be 'ask' or 'resend', not {self.on_not_found!r}")
+        if self.expiry_param and not 0 < self.expires_after < self.settle_seconds:
+            raise ValueError("expires_after must be above 0 and below settle_seconds")
+        if self.max_looks < 1:
+            raise ValueError("max_looks must be at least 1")
+
+    @property
+    def may_resend(self) -> bool:
+        """True when an empty lookup is enough to send the request again."""
+        return self.on_not_found == "resend" or self.expiry_param is not None
 
 
 @dataclass(frozen=True)
 class Blind:
     identify: tuple[str, ...]
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "blind"
+
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
 
 
 @dataclass(frozen=True)
@@ -64,8 +128,20 @@ class Natural:
     identify: tuple[str, ...]
     max_attempts: int = 4
     backoff_seconds: float = 2.0
+    numbers: tuple[str, ...] = ()
+    ignore_case: tuple[str, ...] = ()
 
     kind = "natural"
 
+    def __post_init__(self) -> None:
+        _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+
 
 Contract = Keyed | Lookup | Blind | Natural
+
+
+def with_numbers(contract: Contract, names: Collection[str]) -> Contract:
+    """The contract, reading those of its identifying fields that are in `names` as numbers.
+    For an adapter that knows from a tool's declaration which arguments are numbers."""
+    more = tuple(n for n in contract.identify if n in names and n not in contract.numbers)
+    return replace(contract, numbers=contract.numbers + more) if more else contract

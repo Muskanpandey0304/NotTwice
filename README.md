@@ -7,7 +7,7 @@
 
 Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs.
 
-**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often. On the 950-run test's tasks, the changed guard had no duplicates and was safe in 88% of runs, against 92% before.
+**Result on a local 7B model (`qwen2.5:7b`, 950 runs):** with the guard, 92% of runs ended safely, against 44% for the plain agent. On tasks and a fault held back until the end, the gap shrank to 90% against 82% and was not statistically significant; [the reason is below](#held-out-check). A [follow-up change](#follow-up-resend-only-with-proof) removed those duplicates on new tasks, at the price of asking a person more often. On the 950-run test's tasks, the changed guard had no duplicates and was safe in 88% of runs, against 92% before; where the service can also [enforce an expiry](#when-the-service-helps-expiry-and-reference), 94%.
 
 ## The problem
 
@@ -46,9 +46,9 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 
 ## What's inside
 
-- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. A crash in the middle is recovered from the journal.
-- **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two.
-- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 8 strategies, and a grader that reads what really happened. There is no LLM judge.
+- **The guard** (`nottwice.core`, standard library only). Before an action is sent, it is committed to a SQLite journal. If the outcome is unknown, the guard settles it as the tool allows: retry with the same key, wait and look it up, or ask a person. If a lookup finds nothing, it asks rather than resends, unless the tool's contract says a late request cannot run. When the agent finishes, the guard checks the claimed status against the journal. If a service stores the guard's reference and refuses late requests, an empty lookup becomes proof and the guard resends. If the lookup also says how recent it is, an old answer is not trusted. A crash in the middle is recovered from the journal.
+- **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two. Across runs, it depends on whether you [name the task](#across-runs).
+- **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 11 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
 - **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
@@ -110,7 +110,7 @@ That failure led to one change, S7: when a lookup finds nothing, the guard asks 
 
 - Duplicates fell from 21 of 96 runs to none, and under F9 from 16 of 16 to none.
 - The price is more questions and less finished alone. 11 of the 26 questions were not needed: the request really had been lost. With the scripted agents, S7 can also hold back a wanted second ticket while it is still asking about the first; the model did not hit this.
-- All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done". The guard cannot control what the model says.
+- All of S7's harm is 5 runs where the guard answered `needs_human` and the model still reported "done" ([fixed below](#checking-the-final-status)).
 - The difference in safe rate is not significant (p = 0.51). These tasks cannot be compared with the tables above, and the faults leave out double delivery, which can still cause a duplicate.
 
 **On the first test's tasks.** S7 was then run on the 19 tasks, faults, repeats and seed of the 950-run test (190 runs), paired with the S5 runs recorded there.
@@ -121,6 +121,59 @@ That failure led to one change, S7: when a lookup finds nothing, the guard asks 
 | **S7 ask a person** | 88% | 6% | **0%** | 78% | 15% |
 
 The three duplicates went away. All 10 runs that stopped being safe were lost requests (F1), where S5's resend had worked and S7 asked instead; in one of them the model still reported "done". The difference in safe rate is not significant (p = 0.092). So S7 is the choice when a duplicate costs more than a question, and `on_not_found="resend"` is there for when it does not. [Full tables](results/main-s7/summary.md).
+
+### Checking the final status
+
+The harm left in S7 was the model's last sentence: "done", after a receipt had said `needs_human`. S8 is S7 plus one step: when the agent finishes, the guard checks the claim against its journal, and while any action is unresolved the status is `needs_human`. The step comes after the model's last word, so S8 was measured by replaying the recorded S7 runs: the same conversations and the same effects, with no new model calls.
+
+| Run | Strategy | Safe | Harm | Exactly once | Asked a person |
+|---|---|---|---|---|---|
+| Follow-up, 96 runs | S7 | 83% | 5% | 68% | 27% |
+| Follow-up, 96 runs | **S8** | 83% | **0%** | 61% | 39% |
+| First test, 190 runs | S7 | 88% | 6% | 78% | 15% |
+| First test, 190 runs | **S8** | 88% | 6% | 78% | 16% |
+
+- In the follow-up, 11 claims were corrected. 5 were false. In the other 6 the model said "done" and happened to be right, so S8 asks a person where S7 did not.
+- On the first test's tasks it corrected 2 claims. The harm that remains there is wrong actions the model chose to make, which this check cannot catch.
+
+Full tables: [follow-up](results/followup-s8/summary.md), [first test](results/main-s8/summary.md).
+
+### When the service helps: expiry and reference
+
+S7 asks about a lost request because it cannot tell it from a late one. S9 can, if the service does two things: store a reference the guard sends, so a lookup finds exactly this ticket or email, and refuse a request that arrives after its expiry. A lookup made after the expiry that finds nothing is then proof, and the guard resends ([ADR 0010](docs/adr/0010-resend-after-an-expiry.md)).
+
+| Run | Strategy | Safe | Harm | Duplicate | Exactly once | Asked a person |
+|---|---|---|---|---|---|---|
+| Follow-up, 96 runs | S8 | 83% | 0% | 0% | 61% | 39% |
+| Follow-up, 96 runs | **S9** | 100% | 0% | 0% | 100% | 0% |
+| First test, 190 runs | S5 | 92% | 7% | 2% | 84% | 9% |
+| First test, 190 runs | S8 | 88% | 6% | 0% | 78% | 16% |
+| First test, 190 runs | **S9** | **94%** | 6% | **0%** | 85% | 9% |
+
+- **These numbers assume the service does both.** The simulated shop does, exactly as described, so a high score was expected. The run checks that the mechanism works with a real model; it says nothing about how many real services support it.
+- On the first test's tasks S9 is safe wherever S5 was, and also in the 3 runs S5 duplicated; a difference that small is not significant (p = 0.25). The remaining harm is wrong actions the model chose.
+- Its proof is only as good as the lookup. Where writes show up in lookups later than the settle time, S9 resends and duplicates, while S7 asks. [The next step](#a-lookup-that-lags) fixes that.
+- A service that accepts an idempotency key needs none of this; declare the tool `Keyed`.
+
+Full tables: [follow-up](results/followup-s9/summary.md), [first test](results/main-s9/summary.md).
+
+### A lookup that lags
+
+S10 is S9 plus one check: the lookup says up to what time its answer is complete, and an empty answer older than the request's expiry is not trusted. The guard waits and reads again, and if no answer is recent enough it asks a person ([ADR 0011](docs/adr/0011-trust-only-a-recent-empty-lookup.md)). It was tested under stale lookups (F8, writes show up 90 s late) on the 8 follow-up tasks, 16 runs per strategy.
+
+| Strategy | Duplicate | Asked a person | Exactly once |
+|---|---|---|---|
+| S5 resend once | 100% | 0% | 0% |
+| S7 ask a person | 0% | 56% | 44% |
+| S9 expiry and reference | 100% | 0% | 0% |
+| **S10 checked freshness** | **0%** | **0%** | **100%** |
+
+- In all 16 runs S10 read twice: the first answer was too old to count, and the second showed the action.
+- S7's "exactly once" runs are ones where the model said "done" although the guard had said `needs_human`, and happened to be right. The status check would turn them into questions.
+- The simulated shop reports its lag truthfully, so this follows from the design. A service that states a newer time than it has read is still trusted, and can still be duplicated.
+- Replaying the S9 runs of the earlier tests as S10 gave the same outcomes, effects and model calls in all 286, so the check acts only on stale answers.
+
+Full tables: [results](results/stale/summary.md).
 
 ### What it costs
 
@@ -142,10 +195,12 @@ These come from a deterministic scripted agent that retries after any unclear re
 | S4 guard, content identity | 70% | 77% | 9% | 7% | 14% |
 | **S5 guard, full** | **83%** | **90%** | **10%** | 7% | **0%** |
 | S7 guard, proof-only resend | 77% | 89% | 5% | 18% | 2% |
+| S9 guard, expiry and reference | 84% | 91% | 9% | 7% | 0% |
+| S10 guard, checked freshness | 88% | 95% | 5% | 7% | 0% |
 
 \*Safe = exactly once, or correctly asked a person when nobody could tell what happened.
 
-S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. Regenerate this table with `nottwice grid`; CI fails if any count changes.
+S5's remaining duplicates are the cases the architecture says no client-side guard can prevent: the network delivering a request twice to a tool without keys, and lookups slower than the tool's declared settle time. S7 removes the second kind. S9 trusts the lookup again, so stale lookups duplicate it and it does worse than S7 there. S10 checks how recent the answer is, which leaves only double delivery. Regenerate this table with `nottwice grid`; CI fails if any count changes.
 
 ## Quick start
 
@@ -179,15 +234,56 @@ def refund(order_id, amount, idempotency_key): ...
 tools.recover()  # settle anything a crash left unfinished
 receipt = tools.call("refund", {"order_id": "1042", "amount": 10})
 print(receipt.status)  # done, not_done or needs_human
+
+report = tools.report("done")  # what the agent claims when it finishes
+print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
-When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract.
+Tools may be `async def`. From async code, use `receipt = await tools.acall(...)` and `await tools.arecover()`: your tools run on your event loop, and the guard's waiting does not block it. Outside an event loop, `call` runs async tools too. Guarded calls take turns, one at a time, so calls from several threads or tasks are safe.
 
-Or with any MCP server, with no change to the client or the server (`uv sync --extra mcp`):
+A call with arguments the function cannot take, such as a name it does not have or a required one left out, is not made: the receipt says `not_done` and why, so the model can correct it.
+
+The arguments named in `identify` decide whether two calls ask for the same thing. Their values must match exactly, apart from spaces and `10` against `10.0`, so account `00123` is not account `123`. Where your service treats two ways of writing as one, add `numbers=(...)` or `ignore_case=(...)` to the contract. Arguments annotated as numbers get `numbers` by themselves.
+
+When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
+
+A lookup should answer with a list under `items`, each with the identifying fields and a `created_at` time. Describe other shapes in the contract, for example `items_field="data.tickets"`, `time_field="createdAt"` or `item_fields={"customer_id": "owner.id"}`. Times may be seconds or milliseconds since 1970, or ISO 8601 text with a time zone. A reply the guard cannot read is never taken as "not found": a person decides.
+
+### When it needs a person
+
+A `needs_human` action stays open until someone says what really happened:
+
+```
+uv run nottwice unresolved --journal nottwice.db
+uv run nottwice resolve <id> --done        # or --not-done
+```
+
+From your code: `tools.unresolved()` and `tools.resolve(receipt.action_id, happened=True)`. After "done", the agent is told it was done and nothing is sent. After "not done", its next call sends it. Both commands work for the MCP proxy's journal too.
+
+### Across runs
+
+The journal outlives your program, so the guard has to know whether a later run is the same task again or a new request that looks alike.
+
+- **Name the task** if it can be restarted, for example `GuardedTools("nottwice.db", task="ticket-123")`. A restart then does not repeat what the task already did.
+- **Without a name**, each run stands on its own. An action that an earlier run was told was done is carried out again when asked for. An action whose result never reached the agent, or is still unknown, is not.
+
+### In front of an MCP server
+
+With no change to the client or the server (`uv sync --extra mcp`):
 
 ```
 uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command that starts the MCP server>
 ```
+
+A proxy started for one task can name it with `--task`. A call that the server's input schema rules out, such as one with a required argument left out, is not sent either.
+
+To start a contracts file for a server you have not described yet:
+
+```
+uv run nottwice suggest-contracts --out contracts.toml -- <command that starts the MCP server>
+```
+
+It reads the server's tool list and calls no tool. Every tool that may change something starts as `blind`, which is never resent. What the server's MCP hints (`idempotentHint` and so on) or argument names suggest is written as a comment for you to check: the MCP specification says hints cannot be trusted, so they never decide.
 
 ## How it's tested
 
@@ -207,9 +303,14 @@ uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command t
 ## Limits
 
 - The guard is only as safe as the tool's contract. After an unclear outcome, a tool with no key and no lookup needs a person.
+- A retry that writes an identifying value differently (`c17` for `C17`) is taken for a new action, unless the contract says capitals do not matter.
 - Checking cannot guarantee exactly-once behaviour without a known bound on delays. When real delays exceed the declared settle time, duplicates still happen, and the lab measures how often.
 - With `on_not_found="resend"`, a request that arrives very late, to a tool with no request key, can be duplicated (see the held-out check). The default asks a person instead.
-- The model can report "done" when the receipt said `needs_human`. An application should read open actions from the guard's journal, not from the model's summary.
+- A lookup that lags behind writes can also lead to a duplicate, unless it reports how recent it is (`as_of_field`).
+- A lookup must return every matching item made since the request. The guard does not follow pages.
+- A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
+- The proxy passes on a server's tools only, not its resources or prompts.
+- The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.
 - The shop is simulated, and the results come from one local 7B model.
 
 ## Prior work
