@@ -28,59 +28,105 @@ identify = ["customer_id", "template"]
 # Values in `identify` must match exactly. For any kind, these loosen that:
 # numbers = ["amount"]       # quantities even when given as text ("10.00")
 # ignore_case = ["template"]  # capitals do not matter
+
+Every other setting of a contract can be given too, such as max_attempts, backoff_seconds,
+clock_skew_seconds or max_looks (see contracts.py). A key that is not a setting of the
+tool's kind is an error, so a misspelt one cannot quietly leave a check out.
 """
 
 from __future__ import annotations
 
+import difflib
 import tomllib
-from dataclasses import replace
+import types
+from collections.abc import Mapping
+from dataclasses import MISSING, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from nottwice.core import Blind, Contract, Keyed, Lookup, Natural
 
+KINDS: dict[str, type[Contract]] = {
+    "keyed": Keyed,
+    "lookup": Lookup,
+    "blind": Blind,
+    "natural": Natural,
+}
+# Allowed to be left out of a file although the contract itself has no default for it.
+_FILE_DEFAULTS: dict[str, Any] = {"lookup_args": []}
+
 
 def contract_from(name: str, raw: dict[str, Any]) -> Contract:
-    identify = tuple(str(field) for field in raw.get("identify", []))
-    if not identify:
-        raise ValueError(f"tool {name}: 'identify' must list at least one argument")
+    """The contract a file's entry describes. Every field of the contract can be set, and a
+    key that is not one is refused: a misspelt `as_of_field` would otherwise turn off the
+    freshness check without a word."""
     try:
-        contract = _contract(identify, raw)
-        return replace(
-            contract,
-            numbers=tuple(str(field) for field in raw.get("numbers", [])),
-            ignore_case=tuple(str(field) for field in raw.get("ignore_case", [])),
-        )
+        return _contract(raw)
     except ValueError as error:
         raise ValueError(f"tool {name}: {error}") from error
 
 
-def _contract(identify: tuple[str, ...], raw: dict[str, Any]) -> Contract:
+def _contract(raw: dict[str, Any]) -> Contract:
     kind = raw.get("kind")
-    if kind == "keyed":
-        return Keyed(identify, key_param=str(raw.get("key_param", "idempotency_key")))
-    if kind == "lookup":
-        return Lookup(
-            identify,
-            lookup_tool=str(raw["lookup_tool"]),
-            lookup_args=tuple(raw.get("lookup_args", [])),
-            settle_seconds=float(raw["settle_seconds"]),
-            time_field=str(raw.get("time_field", "created_at")),
-            clock_skew_seconds=float(raw.get("clock_skew_seconds", 0.0)),
-            on_not_found=raw.get("on_not_found", "ask"),
-            ref_param=raw.get("ref_param"),
-            expiry_param=raw.get("expiry_param"),
-            expires_after=float(raw.get("expires_after", 0.0)),
-            as_of_field=raw.get("as_of_field"),
-            max_looks=int(raw.get("max_looks", 3)),
-            items_field=str(raw.get("items_field", "items")),
-            item_fields={str(k): str(v) for k, v in raw.get("item_fields", {}).items()},
-        )
-    if kind == "blind":
-        return Blind(identify)
-    if kind == "natural":
-        return Natural(identify)
-    raise ValueError(f"kind must be keyed, lookup, blind or natural, not {kind!r}")
+    if kind not in KINDS:
+        raise ValueError(f"kind must be keyed, lookup, blind or natural, not {kind!r}")
+    cls = KINDS[kind]
+    known = {f.name: f for f in fields(cls)}
+    unknown = sorted(set(raw) - set(known) - {"kind"})
+    if unknown:
+        raise ValueError("; ".join(_unknown(key, kind, known) for key in unknown))
+    hints = get_type_hints(cls)
+    values: dict[str, Any] = {}
+    for field_name, declared in known.items():
+        if field_name in raw:
+            values[field_name] = _value(field_name, hints[field_name], raw[field_name])
+        elif field_name in _FILE_DEFAULTS:
+            values[field_name] = _value(field_name, hints[field_name], _FILE_DEFAULTS[field_name])
+        elif declared.default is MISSING and declared.default_factory is MISSING:
+            raise ValueError(f"'{field_name}' is missing")
+    if not values.get("identify"):
+        raise ValueError("'identify' must list at least one argument")
+    return cls(**values)
+
+
+def _unknown(key: str, kind: str, known: Mapping[str, Any]) -> str:
+    close = difflib.get_close_matches(key, known, n=1)
+    hint = f" (did you mean '{close[0]}'?)" if close else ""
+    return f"'{key}' is not a setting of a {kind} contract{hint}"
+
+
+def _value(name: str, hint: Any, value: Any) -> Any:
+    """`value` from the file, checked against the type the contract declares for it."""
+    origin = get_origin(hint)
+    if origin in (Union, types.UnionType):  # X | None: TOML has no null, so it is X
+        (hint,) = [option for option in get_args(hint) if option is not type(None)]
+        origin = get_origin(hint)
+    if hint is str:
+        if isinstance(value, str):
+            return value
+        raise ValueError(f"'{name}' must be text")
+    if hint is float:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+        raise ValueError(f"'{name}' must be a number")
+    if hint is int:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        raise ValueError(f"'{name}' must be a whole number")
+    if origin is tuple:
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return tuple(value)
+        raise ValueError(f"'{name}' must be a list of names")
+    if origin is Literal:
+        if value in get_args(hint):
+            return value
+        allowed = " or ".join(repr(option) for option in get_args(hint))
+        raise ValueError(f"'{name}' must be {allowed}, not {value!r}")
+    if origin is Mapping:
+        if isinstance(value, dict) and all(isinstance(v, str) for v in value.values()):
+            return {str(k): v for k, v in value.items()}
+        raise ValueError(f"'{name}' must be a table of names")
+    raise TypeError(f"no way to read a contract field of type {hint}")  # a new field type
 
 
 def load_contracts(path: Path) -> dict[str, Contract]:

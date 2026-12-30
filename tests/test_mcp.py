@@ -21,7 +21,8 @@ pytest.importorskip("mcp")
 import anyio
 from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
 
-from nottwice.adapters.contracts_file import contract_from
+from nottwice import Keyed, Lookup, Natural
+from nottwice.adapters.contracts_file import contract_from, load_contracts
 from nottwice.adapters.mcp_proxy import number_arguments, refusal_of, reply_from
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -220,3 +221,61 @@ def test_a_mistake_in_a_contracts_file_names_the_tool(mistake: dict[str, Any]) -
     raw = {"kind": "lookup", "identify": ["amount"], "lookup_tool": "f", "settle_seconds": 5}
     with pytest.raises(ValueError, match=r"^tool create: "):
         contract_from("create", raw | mistake)
+
+
+def test_a_misspelt_setting_is_refused_and_the_right_one_suggested() -> None:
+    raw = {"kind": "lookup", "identify": ["a"], "lookup_tool": "f", "settle_seconds": 5}
+    with pytest.raises(ValueError, match=r"'as_of_feild'.*did you mean 'as_of_field'"):
+        contract_from("create", raw | {"as_of_feild": "as_of"})
+    with pytest.raises(ValueError, match="not a setting of a keyed contract"):
+        contract_from("refund", {"kind": "keyed", "identify": ["a"], "settle_seconds": 5})
+
+
+def test_every_setting_of_a_contract_is_read_from_the_file() -> None:
+    keyed = contract_from(
+        "refund", {"kind": "keyed", "identify": ["a"], "max_attempts": 1, "backoff_seconds": 30}
+    )
+    assert isinstance(keyed, Keyed)
+    assert (keyed.max_attempts, keyed.backoff_seconds) == (1, 30.0)
+    natural = contract_from("cancel", {"kind": "natural", "identify": ["a"], "max_attempts": 2})
+    assert isinstance(natural, Natural)
+    assert natural.max_attempts == 2
+    lookup = contract_from(
+        "create",
+        {
+            "kind": "lookup",
+            "identify": ["a"],
+            "lookup_tool": "f",
+            "settle_seconds": 5,
+            "max_attempts": 3,
+            "clock_skew_seconds": 1,
+        },
+    )
+    assert isinstance(lookup, Lookup)
+    assert (lookup.max_attempts, lookup.clock_skew_seconds, lookup.lookup_args) == (3, 1.0, ())
+
+
+@pytest.mark.parametrize(
+    ("setting", "said"),
+    [
+        ({"settle_seconds": "60"}, "must be a number"),
+        ({"max_looks": 2.5}, "must be a whole number"),
+        ({"lookup_args": "customer_id"}, "must be a list of names"),
+        ({"on_not_found": "retry"}, "must be 'ask' or 'resend'"),
+        ({"settle_seconds": True}, "must be a number"),
+    ],
+)
+def test_a_setting_of_the_wrong_type_is_refused(setting: dict[str, Any], said: str) -> None:
+    raw = {"kind": "lookup", "identify": ["a"], "lookup_tool": "f", "settle_seconds": 5}
+    with pytest.raises(ValueError, match=said):
+        contract_from("create", raw | setting)
+
+
+def test_a_required_setting_left_out_is_named() -> None:
+    with pytest.raises(ValueError, match="'settle_seconds' is missing"):
+        contract_from("create", {"kind": "lookup", "identify": ["a"], "lookup_tool": "f"})
+
+
+def test_the_example_contracts_file_still_loads() -> None:
+    contracts = load_contracts(ROOT / "examples" / "shop_contracts.toml")
+    assert set(contracts) >= {"refund", "create_ticket", "send_sms", "set_address"}
