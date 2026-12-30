@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import io
 import json
+import os
 import sys
 import time
 from collections import Counter, defaultdict
@@ -265,13 +266,19 @@ def cmd_mcp_shop(args: argparse.Namespace) -> int:
 
     http = None
     if args.http:
-        host, colon, port = args.http.rpartition(":")
-        if not colon or not port.isdigit():
+        http = _host_port(args.http)
+        if http is None:
             print(f"--http takes HOST:PORT, not {args.http!r}", file=sys.stderr)
             return 2
-        http = (host or "127.0.0.1", int(port))
     serve(args.task, None if args.lose_first_reply == "none" else args.lose_first_reply, http)
     return 0
+
+
+def _host_port(text: str) -> tuple[str, int] | None:
+    host, colon, port = text.rpartition(":")
+    if not colon or not port.isdigit():
+        return None
+    return host.strip("[]") or "127.0.0.1", int(port)
 
 
 def _upstream(args: argparse.Namespace) -> Any:
@@ -314,12 +321,31 @@ def cmd_suggest_contracts(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp_proxy(args: argparse.Namespace) -> int:
-    from nottwice.adapters.mcp_proxy import serve
+    from nottwice.adapters.mcp_proxy import Listen, serve
 
     server = _upstream(args)
     if server is None:
         return 2
-    serve(Path(args.contracts), server, journal=Path(args.journal), task=args.task)
+    listen = None
+    if args.listen:
+        where = _host_port(args.listen)
+        if where is None:
+            print(f"--listen takes HOST:PORT, not {args.listen!r}", file=sys.stderr)
+            return 2
+        token = None
+        if args.listen_token_env:
+            token = os.environ.get(args.listen_token_env)
+            if not token:
+                print(
+                    f"the environment variable {args.listen_token_env} is not set", file=sys.stderr
+                )
+                return 2
+        try:
+            listen = Listen(*where, token=token)
+        except ValueError as error:
+            print(f"{error} (--listen-token-env NAME)", file=sys.stderr)
+            return 2
+    serve(Path(args.contracts), server, journal=Path(args.journal), task=args.task, listen=listen)
     return 0
 
 
@@ -495,6 +521,14 @@ def build_parser() -> argparse.ArgumentParser:
     suggest.set_defaults(func=cmd_suggest_contracts)
     proxy.add_argument("--journal", default="nottwice.db")
     _server_arguments(proxy)
+    proxy.add_argument(
+        "--listen", metavar="HOST:PORT", help="serve clients over Streamable HTTP, not stdio"
+    )
+    proxy.add_argument(
+        "--listen-token-env",
+        metavar="NAME",
+        help="environment variable holding the token every --listen request must carry",
+    )
     proxy.add_argument(
         "--task",
         help="the one task this proxy serves: a restart then does not repeat what it already did",

@@ -36,5 +36,5 @@ uv run pytest
 ## Good first issues
 
 - An adapter for another agent framework, following `src/nottwice/adapters/langgraph_node.py`
-- The MCP proxy over Streamable HTTP
+- Reconnecting the MCP proxy when a server reached by URL ends its HTTP session
 - A contracts file for a real MCP server you use, with what you checked

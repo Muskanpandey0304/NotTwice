@@ -89,7 +89,7 @@ nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP se
 nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp   # a remote server
 ```
 
-The first command drafts a contracts file for you to check; the second runs the proxy in front of a local server, and the third in front of a remote one over Streamable HTTP (add `--header "Authorization: Bearer ${TOKEN}"` if it needs one). The [guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
+The first command drafts a contracts file for you to check; the second runs the proxy in front of a local server, and the third in front of a remote one over Streamable HTTP (add `--header "Authorization: Bearer ${TOKEN}"` if it needs one). Add `--listen 127.0.0.1:8800` for clients that connect to MCP servers by URL. The [guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
 
 ## How it works
 
@@ -154,7 +154,6 @@ uv run nottwice check-ollama qwen2.5:7b    # one task on your own local model
 
 Help is welcome with any of these:
 
-- The MCP proxy serving its own clients over HTTP
 - Adapters for more agent frameworks
 - Runs on more models, and against real services with real delays
 

@@ -4,8 +4,15 @@
     nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp
 
 The server is either started by the proxy and spoken to over stdio, or reached at the URL of
-its Streamable HTTP endpoint, with any headers it needs (such as an Authorization header). The
-proxy itself always talks to its client over stdio.
+its Streamable HTTP endpoint, with any headers it needs (such as an Authorization header).
+
+The proxy talks to its own clients over stdio, or listens for them over Streamable HTTP:
+
+    nottwice mcp-proxy --contracts contracts.toml --listen 127.0.0.1:8800 -- <command>
+
+Each client connection is its own agent session, and all of them share one journal. Anyone
+who can reach a listening proxy can call the server's tools with its credentials, so it
+listens beyond this machine only with a token that every request must carry.
 
 Calls to tools named in the contracts file go through the guard and return its receipt; other
 tools pass straight through. The proxy lists the upstream server's tools unchanged, except for
@@ -26,12 +33,15 @@ Needs the optional extra: pip install "nottwice[mcp]".
 
 from __future__ import annotations
 
+import hmac
 import itertools
 import json
 import os
 import string
+import sys
 import threading
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -67,6 +77,48 @@ class Upstream:
             raise ValueError("give either the command that starts the server or its URL")
         if self.headers and not self.url:
             raise ValueError("headers are sent only to a server reached by URL")
+
+
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+@dataclass(frozen=True)
+class Listen:
+    """Where the proxy listens for its clients over Streamable HTTP. `token`: every request
+    must carry "Authorization: Bearer <token>". It is required beyond this machine."""
+
+    host: str
+    port: int
+    token: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.host not in _LOOPBACK and not self.token:
+            raise ValueError(
+                f"listening on {self.host} lets other machines call the server's tools: "
+                "give a token, or listen on 127.0.0.1"
+            )
+
+
+def require_token(app: Any, token: str) -> Any:
+    """`app`, answering 401 to an HTTP request that does not carry the token."""
+    expected = f"Bearer {token}".encode()
+
+    async def checked(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            given = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(given, expected):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [(b"www-authenticate", b"Bearer")],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"unauthorized"})
+                return
+        await app(scope, receive, send)
+
+    return checked
 
 
 def header(text: str, environ: Mapping[str, str] = os.environ) -> tuple[str, str]:
@@ -241,15 +293,25 @@ def list_server_tools(server: Upstream) -> list[Any]:
 
 
 def serve(
-    contracts_path: Path, server: Upstream, *, journal: Path, task: str | None = None
+    contracts_path: Path,
+    server: Upstream,
+    *,
+    journal: Path,
+    task: str | None = None,
+    listen: Listen | None = None,
 ) -> None:
     """`task` names the task this proxy serves, so that a restart of it does not repeat what it
-    did. Without it, what an earlier run was told was done can be asked for again."""
-    anyio.run(_main, contracts_path, server, journal, task)
+    did. Without it, what an earlier run was told was done can be asked for again. `listen`:
+    serve clients over HTTP there, instead of one client over stdio."""
+    anyio.run(_main, contracts_path, server, journal, task, listen)
 
 
 async def _main(
-    contracts_path: Path, remote: Upstream, journal_path: Path, task: str | None
+    contracts_path: Path,
+    remote: Upstream,
+    journal_path: Path,
+    task: str | None,
+    listen: Listen | None,
 ) -> None:
     contracts = load_contracts(contracts_path)
     async with connect(remote) as upstream:
@@ -258,19 +320,31 @@ async def _main(
         for name, schema in transport.schemas.items():
             if name in contracts:
                 contracts[name] = with_numbers(contracts[name], number_arguments(schema))
-        guard = Guard(
-            journal=Journal(journal_path),
-            transport=transport,
-            contracts=contracts,
-            clock=SystemClock(),
-            scope="mcp" if task is None else task,
-            scope_is_one_task=task is not None,
-            session=uuid.uuid4().hex,
-        )
+        journal = Journal(journal_path)
+
+        def new_guard() -> Guard:
+            return Guard(
+                journal=journal,
+                transport=transport,
+                contracts=contracts,
+                clock=SystemClock(),
+                scope="mcp" if task is None else task,
+                scope_is_one_task=task is not None,
+                session=uuid.uuid4().hex,
+            )
+
+        # Each client connection is one agent session, with a guard of its own.
+        guards: weakref.WeakKeyDictionary[Any, Guard] = weakref.WeakKeyDictionary()
+
+        def guard_for(connection: Any) -> Guard:
+            if connection not in guards:
+                guards[connection] = new_guard()
+            return guards[connection]
+
         lock = threading.Lock()
         turns = itertools.count(1)
 
-        def guarded(name: str, args: dict[str, Any]) -> Receipt:
+        def guarded(guard: Guard, name: str, args: dict[str, Any]) -> Receipt:
             with lock:  # the journal is used by one call at a time
                 receipt = guard.call(name, args, next(turns))
                 try:
@@ -282,7 +356,7 @@ async def _main(
 
         def recover() -> None:
             with lock:
-                guard.recover()
+                new_guard().recover()
 
         await anyio.to_thread.run_sync(recover)
 
@@ -297,11 +371,27 @@ async def _main(
             name, args = params.name, dict(params.arguments or {})
             if name not in contracts:
                 return await upstream.call_tool(name, args)
-            receipt = await anyio.to_thread.run_sync(guarded, name, args)
+            guard = guard_for(ctx.session)
+            receipt = await anyio.to_thread.run_sync(guarded, guard, name, args)
             return receipt_result(receipt)
 
         server: Server[Any] = Server(
             "nottwice-proxy", on_list_tools=list_tools, on_call_tool=call_tool
         )
-        async with stdio_server() as (read, write):
-            await server.run(read, write, server.create_initialization_options())
+        if listen is None:
+            async with stdio_server() as (read, write):
+                await server.run(read, write, server.create_initialization_options())
+            return
+        import uvicorn  # comes with the mcp package
+
+        # Stateful sessions: a client's retry must reach the guard session that saw the call.
+        app = server.streamable_http_app(host=listen.host)
+        if listen.token:
+            app = require_token(app, listen.token)
+        print(
+            f"nottwice proxy listening on http://{listen.host}:{listen.port}/mcp",
+            file=sys.stderr,
+            flush=True,
+        )
+        config = uvicorn.Config(app, host=listen.host, port=listen.port, log_level="warning")
+        await uvicorn.Server(config).serve()

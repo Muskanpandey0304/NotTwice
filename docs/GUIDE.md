@@ -99,7 +99,15 @@ For a remote server, give the URL of its Streamable HTTP endpoint instead of a c
 uv run nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp --header "Authorization: Bearer ${SERVICE_TOKEN}"
 ```
 
-`${NAME}` in a header is read from the environment by the proxy, so a token stays out of the command line and out of your MCP client's settings file: set it in the client's `env` for the proxy instead. Write a literal `$` as `$$`. The proxy itself still talks to your client over stdio, so a client that starts local MCP servers can start it as one.
+`${NAME}` in a header is read from the environment by the proxy, so a token stays out of the command line and out of your MCP client's settings file: set it in the client's `env` for the proxy instead. Write a literal `$` as `$$`. By default the proxy talks to your client over stdio, so a client that starts local MCP servers can start it as one.
+
+A client that connects to MCP servers by URL can reach the proxy over Streamable HTTP instead:
+
+```
+uv run nottwice mcp-proxy --contracts contracts.toml --listen 127.0.0.1:8800 -- <command that starts the MCP server>
+```
+
+The client then connects to `http://127.0.0.1:8800/mcp`. Each client connection is its own agent session, and all of them share one journal, so a client's retry is recognised while another client's own request is carried out. Anyone who can reach the port can call the server's tools with the proxy's access to them, so the proxy listens beyond this machine only with a token: `--listen 0.0.0.0:8800 --listen-token-env PROXY_TOKEN` makes every request carry `Authorization: Bearer <the value of PROXY_TOKEN>`. Use HTTPS in front of it (a reverse proxy) if the token crosses a network.
 
 A proxy started for one task can name it with `--task`. A call that the server's input schema rules out, such as one with a required argument left out, is not sent either.
 
@@ -122,6 +130,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A lookup must return every matching item made since the request. The guard does not follow pages.
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
+- A listening proxy carries out one guarded call at a time, for all its clients together.
 - The proxy does not reconnect to a server reached by URL. If the server ends the HTTP session, for example by restarting, later calls fail as unclear outcomes, which the guard settles as each contract allows, until the proxy is started again.
 - LangChain's response cache hands out a reply again with the same message ID. If one thread gets the same cached reply twice, the two count as one call.
 - Behind the MCP proxy there is no call ID. A framework that runs a step again sends a new request, and after a successful first call it counts as a new one.

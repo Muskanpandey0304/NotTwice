@@ -5,6 +5,7 @@ Each release lists what changed for someone using NotTwice. The design decisions
 ## Unreleased
 
 - **The MCP proxy reaches remote servers over Streamable HTTP.** `nottwice mcp-proxy --url https://.../mcp` puts the guard in front of a hosted MCP server, with `--header` for authentication; `${NAME}` in a header is read from the environment. `suggest-contracts` takes `--url` too.
+- **The MCP proxy can serve its clients over Streamable HTTP** with `--listen HOST:PORT`. Each client connection is its own agent session, sharing one journal. It listens only on this machine unless given a token (`--listen-token-env NAME`) that every request must carry.
 - **The demo shop serves over HTTP** with `nottwice mcp-shop --http HOST:PORT`.
 
 ## 0.1.0 (2026-12-30)
