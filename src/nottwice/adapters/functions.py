@@ -43,6 +43,7 @@ from nottwice.core import (
     Contract,
     Guard,
     Journal,
+    Lookup,
     Receipt,
     Reply,
     Report,
@@ -109,7 +110,9 @@ class FunctionTransport:
         self.passthrough: tuple[type[Exception], ...] = ()
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
-        function = self.functions[tool]
+        function = self.functions.get(tool)
+        if function is None:  # nothing was called, so nothing happened
+            return Reply("rejected", detail=f"there is no tool named {tool!r}")
         if refusal := _refusal(function, args):
             return Reply("rejected", detail=refusal)
         try:
@@ -187,11 +190,13 @@ class GuardedTools:
     def recover(self) -> None:
         """Settle actions a previous process left unfinished. Call once at start-up."""
         self._not_in_a_loop("recover")
+        self._check_lookups(*self.contracts)
         with self._lock:
             self.guard.recover()
 
     async def arecover(self) -> None:
         """`recover`, for code that runs in an event loop."""
+        self._check_lookups(*self.contracts)
         await self._in_worker(self.guard.recover)
 
     def unresolved(self) -> list[Action]:
@@ -245,10 +250,23 @@ class GuardedTools:
     def _call(
         self, tool: str, args: Mapping[str, Any], turn: int | None, call_id: str | None
     ) -> Receipt:
+        self._check_lookups(tool)
         if turn is None:
             self._turn += 1
             turn = self._turn
         return self.guard.call(tool, args, turn, call_id)
+
+    def _check_lookups(self, *tools: str) -> None:
+        """Refuse to start when a Lookup contract names a read tool that is not registered.
+        Found out later, it would stop the guard in the middle of settling an action."""
+        registered = self.transport.functions
+        for tool in tools:
+            contract = self.contracts.get(tool)
+            if isinstance(contract, Lookup) and contract.lookup_tool not in registered:
+                raise LookupError(
+                    f"{tool}: its lookup tool {contract.lookup_tool!r} is not registered; "
+                    "register it with @tools.read"
+                )
 
     def _not_in_a_loop(self, method: str) -> None:
         """An async tool needs the event loop, which this blocking method would hold up."""

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from nottwice import Blind, Keyed
+from nottwice import Blind, Keyed, Lookup
 from nottwice.adapters.functions import GuardedTools, ToolRejected
 
 from .fakes import FakeClock
@@ -344,3 +344,50 @@ def test_calls_from_many_threads_take_turns(tmp_path: Path) -> None:
         thread.join()
     assert errors == []
     assert len(refunds) == 200
+
+
+# ---- a lookup tool that was never registered ----------------------------------------------
+
+TICKETS = Lookup(
+    identify=("customer_id",),
+    lookup_tool="find_tickets",
+    lookup_args=("customer_id",),
+    settle_seconds=5,
+)
+
+
+def _forgetful(journal: Path, made: list[str]) -> GuardedTools:
+    """Its Lookup contract names find_tickets, which nobody registered."""
+    tools = GuardedTools(journal, clock=FakeClock())
+
+    @tools.guarded(TICKETS)
+    def create_ticket(customer_id: str) -> dict[str, Any]:
+        made.append(customer_id)
+        raise TimeoutError("no answer")
+
+    return tools
+
+
+def test_a_lookup_tool_that_is_not_registered_stops_the_call_before_anything_is_sent(
+    tmp_path: Path,
+) -> None:
+    made: list[str] = []
+    tools = _forgetful(tmp_path / "j.db", made)
+    with pytest.raises(LookupError, match="'find_tickets' is not registered"):
+        tools.call("create_ticket", {"customer_id": "c1"})
+    with pytest.raises(LookupError, match="'find_tickets' is not registered"):
+        tools.recover()
+    assert made == []
+    assert tools.guard.actions() == []
+
+
+def test_a_lookup_tool_missing_at_settle_time_sends_the_action_to_a_person(
+    tmp_path: Path,
+) -> None:
+    made: list[str] = []
+    tools = _forgetful(tmp_path / "j.db", made)
+    receipt = tools.guard.call("create_ticket", {"customer_id": "c1"})  # past the check
+    assert receipt.status == "needs_human"
+    [action] = tools.guard.actions()
+    assert (action.state.value, action.detail) == ("escalated", "lookup failed")
+    assert made == ["c1"]
