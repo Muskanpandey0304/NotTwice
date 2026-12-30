@@ -1,12 +1,33 @@
 [project]
 name = "nottwice"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Muskan Pandey" }]
 requires-python = ">=3.11"
+keywords = [
+    "ai-agents",
+    "llm",
+    "tool-calling",
+    "idempotency",
+    "exactly-once",
+    "retries",
+    "mcp",
+    "langgraph",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
 # The guard core uses only the standard library (docs/adr/0001).
 # Lab-side packages are added as optional extras when they are first used.
 dependencies = []
@@ -22,6 +43,9 @@ nottwice = "nottwice.cli:main"
 
 [project.urls]
 Repository = "https://github.com/Muskanpandey0304/NotTwice"
+Documentation = "https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md"
+Changelog = "https://github.com/Muskanpandey0304/NotTwice/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Muskanpandey0304/NotTwice/issues"
 "Run inspector" = "https://muskanpandey0304.github.io/NotTwice/"
 
 [dependency-groups]

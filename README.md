@@ -1,7 +1,8 @@
 # NotTwice
 
 [![ci](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml/badge.svg)](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://github.com/Muskanpandey0304/NotTwice/blob/main/LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/nottwice)](https://pypi.org/project/nottwice/)
 ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
 ![Guard dependencies: none](https://img.shields.io/badge/guard%20dependencies-none-brightgreen)
 [![Run inspector](https://img.shields.io/badge/run%20inspector-live-brightgreen)](https://muskanpandey0304.github.io/NotTwice/)
@@ -45,10 +46,10 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 ## Install
 
 ```
-pip install "nottwice @ git+https://github.com/Muskanpandey0304/NotTwice"
+pip install nottwice
 ```
 
-For the LangGraph node or the MCP proxy, add the extra: `pip install "nottwice[langgraph] @ git+https://github.com/Muskanpandey0304/NotTwice"` (or `[mcp]`). To work on NotTwice itself, clone the repo and run `uv sync`.
+The guard needs nothing else. For the LangGraph node or the MCP proxy, install `"nottwice[langgraph]"` or `"nottwice[mcp]"`. To work on NotTwice itself, clone the repo and run `uv sync`.
 
 ## Use it
 
@@ -87,7 +88,7 @@ nottwice suggest-contracts --out contracts.toml -- <command that starts the MCP 
 nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP server>
 ```
 
-The first command drafts a contracts file for you to check; the second runs the proxy. The [guide](docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
+The first command drafts a contracts file for you to check; the second runs the proxy. The [guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
 
 ## How it works
 
@@ -117,7 +118,7 @@ A call counts as a retry only if this agent session has not yet been told that t
 
 ## Results
 
-On a local `qwen2.5:7b` model through Ollama, over 950 runs (19 tasks, with no fault and with each of four common ones), with the analysis [written down before the runs](docs/PREREGISTRATION.md):
+On a local `qwen2.5:7b` model through Ollama, over 950 runs (19 tasks, with no fault and with each of four common ones), with the analysis [written down before the runs](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/PREREGISTRATION.md):
 
 | Strategy | Ended safely | Harm | Duplicates |
 |---|---|---|---|
@@ -128,15 +129,15 @@ On a local `qwen2.5:7b` model through Ollama, over 950 runs (19 tasks, with no f
 
 *Safe* means the action happened exactly once, or the agent correctly asked a person. The guard beat each of the others in paired tests (all p < 1e-17), using about as many model calls.
 
-On tasks held back until the end, the gap was smaller and not significant (90% against 82%). That led to the current default, which removed the remaining duplicates at the price of asking a person more often. Every experiment, including what did not work, is in [docs/RESULTS.md](docs/RESULTS.md).
+On tasks held back until the end, the gap was smaller and not significant (90% against 82%). That led to the current default, which removed the remaining duplicates at the price of asking a person more often. Every experiment, including what did not work, is in [docs/RESULTS.md](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/RESULTS.md).
 
 ## Documentation
 
-- [Guide](docs/GUIDE.md): using the guard, contracts, LangGraph, the MCP proxy, and the limits
-- [Results](docs/RESULTS.md): every experiment, table and caveat, and how the guard is tested
-- [Architecture](docs/ARCHITECTURE.md): how it works, and why
-- [Decision records](docs/adr/): each design decision, with the problem that forced it
-- [Pre-registration](docs/PREREGISTRATION.md) and [follow-up plan](docs/FOLLOWUP.md)
+- [Guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md): using the guard, contracts, LangGraph, the MCP proxy, and the limits
+- [Results](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/RESULTS.md): every experiment, table and caveat, and how the guard is tested
+- [Architecture](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/ARCHITECTURE.md): how it works, and why
+- [Decision records](https://github.com/Muskanpandey0304/NotTwice/tree/main/docs/adr/): each design decision, with the problem that forced it
+- [Pre-registration](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/PREREGISTRATION.md) and [follow-up plan](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/FOLLOWUP.md)
 
 ## Try the lab
 
@@ -152,12 +153,11 @@ uv run nottwice check-ollama qwen2.5:7b    # one task on your own local model
 
 Help is welcome with any of these:
 
-- A release on PyPI
 - The MCP proxy over HTTP, not only stdio
 - Adapters for more agent frameworks
 - Runs on more models, and against real services with real delays
 
-See [CONTRIBUTING](docs/CONTRIBUTING.md). If NotTwice is useful to you, a star helps other people find it.
+See [CONTRIBUTING](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/CONTRIBUTING.md). If NotTwice is useful to you, a star helps other people find it.
 
 ## Cite
 
@@ -165,4 +165,4 @@ If you use NotTwice or its results in your work, GitHub gives a citation under "
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/Muskanpandey0304/NotTwice/blob/main/LICENSE).

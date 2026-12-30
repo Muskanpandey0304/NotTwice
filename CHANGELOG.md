@@ -1,0 +1,16 @@
+# Changelog
+
+Each release lists what changed for someone using NotTwice. The design decisions behind each change are in [docs/adr/](docs/adr/).
+
+## 0.1.0 (2026-12-30)
+
+The first release.
+
+- **The guard** (`nottwice.core`, standard library only). It commits every action to a SQLite journal before sending it, and settles an unclear outcome as the tool's contract allows: `Keyed`, `Lookup`, `Blind` or `Natural`.
+- **Retry or repeat.** A call is a retry only if this agent session has not yet been told the earlier one was done, so a wanted second action still happens.
+- **Proof before a resend.** A `Lookup` tool that finds nothing asks a person, unless the service stores a reference and refuses late requests (`ref_param`, `expiry_param`). A lookup that says how recent it is (`as_of_field`) is not trusted when it lags.
+- **The agent's final claim is checked** against the journal with `report()`.
+- **A person can settle open actions** with `nottwice unresolved` and `nottwice resolve`, or `unresolved()` and `resolve()` in code.
+- **Adapters:** plain Python functions, sync or async (`GuardedTools`); a LangGraph tool node that survives re-runs with call IDs (`nottwice[langgraph]`); and a proxy in front of any MCP server, with a contracts file drafted from the server's tool list (`nottwice[mcp]`).
+- **Crash safety.** Recovery from the journal; every commit is flushed to disk; several processes can share one journal, and none takes over an action that another is still carrying out.
+- **The lab:** a simulated shop, 9 fault types, 32 tasks, 11 strategies, a grader, statistics, reports and an HTML run inspector, with results on `qwen2.5:7b`.
