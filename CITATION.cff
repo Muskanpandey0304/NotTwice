@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use NotTwice or its results, please cite it as below."
+title: "NotTwice: stopping AI agents from doing the same action twice when a tool call fails"
+authors:
+  - family-names: Pandey
+    given-names: Muskan
+repository-code: "https://github.com/Muskanpandey0304/NotTwice"
+url: "https://muskanpandey0304.github.io/NotTwice/"
+license: MIT
+version: 0.1.0.dev0
+keywords:
+  - ai-agents
+  - llm
+  - tool-calling
+  - idempotency
+  - exactly-once
+  - mcp
+  - langgraph
