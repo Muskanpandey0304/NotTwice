@@ -13,6 +13,7 @@ import pytest
 
 from nottwice.core import (
     Blind,
+    Caller,
     Guard,
     IdentityMode,
     Journal,
@@ -651,3 +652,34 @@ def test_how_recent_a_lookup_is_may_be_written_as_text() -> None:
 def test_a_field_name_that_is_not_identifying_is_a_mistake() -> None:
     with pytest.raises(ValueError, match="subject"):
         replace(TICKET_CONTRACT, item_fields={"subject": "title"})
+
+
+# ---- a caller that stops waiting ----------------------------------------------------------
+
+
+def test_a_caller_who_gives_up_after_the_answer_still_gets_a_retry() -> None:
+    guard, server, _ = make_guard()
+    caller = Caller()
+    guard.call("pay", PAY, turn=1, caller=caller)
+    caller.give_up()  # the answer was counted as shown, then never reached the caller
+    again = guard.call("pay", PAY, turn=2)
+    assert (again.decision, again.occurrence) == ("retry", 1)
+    assert server.sends("pay") == 1
+
+
+def test_a_caller_who_gave_up_before_the_answer_is_not_counted_as_told() -> None:
+    guard, server, _ = make_guard()
+    caller = Caller()
+    caller.give_up()
+    guard.call("pay", PAY, turn=1, caller=caller)
+    again = guard.call("pay", PAY, turn=2)
+    assert (again.decision, again.occurrence) == ("retry", 1)
+    caller.give_up()  # giving up again changes nothing
+    assert server.sends("pay") == 1
+
+
+def test_a_caller_can_also_say_from_the_call_that_it_has_gone() -> None:
+    guard, server, _ = make_guard()
+    guard.call("pay", PAY, turn=1, caller=Caller(still_waiting=lambda: False))
+    assert guard.call("pay", PAY, turn=2).decision == "retry"
+    assert server.sends("pay") == 1

@@ -32,7 +32,7 @@ import threading
 import types
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
@@ -40,6 +40,7 @@ from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from nottwice.core import (
     Action,
+    Caller,
     Clock,
     Contract,
     Guard,
@@ -145,28 +146,6 @@ class FunctionTransport:
         return asyncio.run(run())
 
 
-class _Waiting:
-    """Whether the caller of one `acall` still waits for its receipt. The guard asks, in the
-    action's turn, just before counting the receipt as shown."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._gone = False
-        self.shown = False
-
-    def __call__(self) -> bool:
-        with self._lock:
-            self.shown = not self._gone
-            return self.shown
-
-    def give_up(self) -> bool:
-        """The caller stopped waiting. True if the receipt was already counted as shown, so
-        it has to be taken back."""
-        with self._lock:
-            self._gone = True
-            return self.shown
-
-
 class GuardedTools:
     def __init__(
         self,
@@ -194,9 +173,6 @@ class GuardedTools:
         )
         self._turns = itertools.count(1)  # next() is atomic, so threads may share it
         self._workers = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="nottwice")
-        # Receipts being taken back from callers that stopped waiting; calls wait for them.
-        self._taking_back = 0
-        self._quiet = threading.Condition()
 
     def read(self, function: F) -> F:
         """Register a read-only tool (for example the lookup a Lookup contract uses)."""
@@ -268,10 +244,12 @@ class GuardedTools:
         thread (sync tools run there too), and async tools run on your loop. Cancelling stops
         your wait, not a request already sent: the guard finishes it, and the next identical
         call counts as a retry."""
-        waiting = _Waiting()
-        return await self._in_worker(
-            lambda: self._call(tool, args, turn, call_id, waiting), waiting
-        )
+        caller = Caller()
+        try:
+            return await self._in_worker(lambda: self._call(tool, args, turn, call_id, caller))
+        except asyncio.CancelledError:
+            caller.give_up()  # before any retry this caller makes: it must count as a retry
+            raise
 
     def _call(
         self,
@@ -279,14 +257,12 @@ class GuardedTools:
         args: Mapping[str, Any],
         turn: int | None,
         call_id: str | None,
-        waiting: _Waiting | None = None,
+        caller: Caller | None = None,
     ) -> Receipt:
         self._check_lookups(tool)
-        with self._quiet:  # a receipt being taken back must be gone before a retry looks
-            self._quiet.wait_for(lambda: self._taking_back == 0)
         if turn is None:
             turn = next(self._turns)
-        return self.guard.call(tool, args, turn, call_id, caller_waiting=waiting)
+        return self.guard.call(tool, args, turn, call_id, caller=caller)
 
     def _check_lookups(self, *tools: str) -> None:
         """Refuse to start when a Lookup contract names a read tool that is not registered.
@@ -308,7 +284,7 @@ class GuardedTools:
                 f"an event loop is running and tools are async: use `await tools.a{method}(...)`"
             )
 
-    async def _in_worker(self, work: Callable[[], T], waiting: _Waiting | None = None) -> T:
+    async def _in_worker(self, work: Callable[[], T]) -> T:
         if _inside.get() is self.transport:  # it would wait for itself
             raise RuntimeError("a guarded tool cannot await another guarded call")
         loop = asyncio.get_running_loop()
@@ -326,20 +302,5 @@ class GuardedTools:
         try:
             return await asyncio.shield(asyncio.wrap_future(job))
         except asyncio.CancelledError:
-            # A job that started runs to its end. If its receipt was already counted as shown,
-            # take it back once it is done; calls wait until then (see _call).
-            if not job.cancel() and waiting is not None and waiting.give_up():
-                with self._quiet:
-                    self._taking_back += 1
-                # Its own thread: a worker could be waiting for this to finish.
-                threading.Thread(target=self._take_back, args=(job,), daemon=True).start()
+            job.cancel()  # one that has not started never runs; one that has runs to its end
             raise
-
-    def _take_back(self, job: Future[Any]) -> None:
-        try:
-            if job.exception() is None and isinstance(receipt := job.result(), Receipt):
-                self.guard.receipt_lost(receipt)
-        finally:
-            with self._quiet:
-                self._taking_back -= 1
-                self._quiet.notify_all()

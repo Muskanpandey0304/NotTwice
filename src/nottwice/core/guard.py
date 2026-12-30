@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import itertools
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -81,6 +82,42 @@ def _ignore(kind: str, data: dict[str, Any]) -> None:
     return None
 
 
+class Caller:
+    """The caller of one guarded call, for as long as it waits for the receipt.
+
+    Pass one to `Guard.call`, and call `give_up` when the caller stops waiting. The guard
+    counts the receipt as shown only if the caller still waits at the end of the call, in the
+    action's turn; one counted just before the caller gave up is taken back by `give_up`. A
+    retry made after `give_up` therefore always counts as a retry, not as a new request.
+
+    `still_waiting` is asked too, for a caller that can also tell from the call's own thread
+    that it has gone (the MCP proxy learns this from MCP's cancellation notice)."""
+
+    def __init__(self, still_waiting: Callable[[], bool] | None = None) -> None:
+        self._still_waiting = still_waiting
+        self._lock = threading.Lock()
+        self._gone = False
+        self._shown: tuple[Guard, Receipt] | None = None
+
+    def deliver(self, guard: Guard, receipt: Receipt, now: float) -> bool:
+        """Count the receipt as shown, unless the caller has gone. For the guard."""
+        with self._lock:
+            if self._gone or (self._still_waiting is not None and not self._still_waiting()):
+                return False
+            guard.journal.mark_shown(guard.session, receipt.action_id, receipt.status, now)
+            self._shown = (guard, receipt)
+            return True
+
+    def give_up(self) -> None:
+        """The caller stopped waiting: a receipt already counted as shown is taken back."""
+        with self._lock:
+            self._gone = True
+            shown, self._shown = self._shown, None
+        if shown is not None:
+            guard, receipt = shown
+            guard.receipt_lost(receipt)
+
+
 class Guard:
     def __init__(
         self,
@@ -119,15 +156,11 @@ class Guard:
         args: Mapping[str, Any],
         turn: int = 0,
         call_id: str | None = None,
-        caller_waiting: Callable[[], bool] | None = None,
+        caller: Caller | None = None,
     ) -> Receipt:
         """Handle one call to a guarded tool. Calls for one action take turns; calls for other
-        actions go ahead meanwhile, from other threads.
-
-        `caller_waiting` is asked at the end, still in this action's turn: False means the
-        caller stopped waiting and will never see the receipt, so the action is not counted as
-        shown. Asking within the turn means a retry cannot slip in first and be taken for a
-        deliberate new request."""
+        actions go ahead meanwhile, from other threads. `caller`: for a caller that may stop
+        waiting before the answer (see Caller)."""
         contract = self.contracts[tool]
         args = dict(args)
         model_key = None
@@ -146,9 +179,7 @@ class Guard:
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
         with self.journal.holding(self.scope, identity):
-            return self._handle(
-                tool, args, contract, identity, label, turn, call_id, caller_waiting
-            )
+            return self._handle(tool, args, contract, identity, label, turn, call_id, caller)
 
     def _handle(
         self,
@@ -159,7 +190,7 @@ class Guard:
         label: str,
         turn: int,
         call_id: str | None,
-        caller_waiting: Callable[[], bool] | None,
+        caller: Caller | None,
     ) -> Receipt:
         again = self._same_call(call_id, identity)
         target, decision = (again, "rerun") if again else self._match(identity, turn)
@@ -210,9 +241,9 @@ class Guard:
             now=now,
         )
         receipt = make_receipt(action, decision, label, busy=self.journal.held_elsewhere(action))
-        if caller_waiting is None or caller_waiting():
+        if caller is None:
             self.journal.mark_shown(self.session, action.action_id, receipt.status, now)
-        else:
+        elif not caller.deliver(self, receipt, now):
             self.on_event("guard.receipt_lost", {"action_id": action.action_id})
         return receipt
 
@@ -225,21 +256,22 @@ class Guard:
                 action = self.journal.claim(found)
                 if action is None:
                     continue  # a running worker has it, or it moved on meanwhile
-                settled += self._recover_one(action)
+                if (done := self._recover_one(action)) is not None:
+                    settled.append(done)
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
 
-    def _recover_one(self, action: Action) -> list[Action]:
-        """Settle one action left unfinished; [] if another worker took it over first."""
+    def _recover_one(self, action: Action) -> Action | None:
+        """Settle one action left unfinished; None if another worker took it over first."""
         try:
             if action.state != State.UNKNOWN:
                 action = self._move(action, State.UNKNOWN, detail="interrupted by a crash")
             contract = self.contracts.get(action.tool)
             if contract is None:
-                return [self._move(action, State.ESCALATED, detail="no contract")]
-            return [self._resolve(action, contract)]
+                return self._move(action, State.ESCALATED, detail="no contract")
+            return self._resolve(action, contract)
         except Busy:
-            return []
+            return None
 
     def receipt_lost(self, receipt: Receipt) -> None:
         """Say that the caller never got this receipt, for example because it stopped
@@ -248,7 +280,9 @@ class Guard:
         self.on_event("guard.receipt_lost", {"action_id": receipt.action_id})
 
     def resolve_by_person(self, action_id: str, happened: bool) -> Action:
-        """Record a person's answer for an escalated action."""
+        """Record a person's answer for an escalated action. Not in the action's turn: the
+        journal checks and changes it in one transaction, a call working on it notices, and a
+        person should not have to wait for a call to end, or block the one making it."""
         action = self.journal.resolve_by_person(action_id, happened, now=self.clock.now())
         self.on_event(
             "guard.state",

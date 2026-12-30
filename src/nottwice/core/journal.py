@@ -31,7 +31,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +112,14 @@ class Action:
 _WORKER = re.compile(r"[0-9a-f]{32}")
 
 
+@dataclass
+class _Turn:
+    """One action's turn: the lock, and how many threads hold it or wait for it."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    users: int = 0
+
+
 class Busy(Exception):
     """Another worker is carrying out this action, or changed it after it was read."""
 
@@ -159,7 +167,7 @@ class Journal:
         self.path = str(path)
         self._lock = threading.RLock()  # one thread on the connection at a time
         self._turns_lock = threading.Lock()
-        self._turns: dict[tuple[str, str], list[Any]] = {}  # (scope, identity) -> [lock, users]
+        self._turns: dict[tuple[str, str], _Turn] = {}
         self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
@@ -199,15 +207,15 @@ class Journal:
         not grow with every action ever handled."""
         key = (scope, identity)
         with self._turns_lock:
-            entry = self._turns.setdefault(key, [threading.Lock(), 0])
-            entry[1] += 1
+            turn = self._turns.setdefault(key, _Turn())
+            turn.users += 1
         try:
-            with entry[0]:
+            with turn.lock:
                 yield
         finally:
             with self._turns_lock:
-                entry[1] -= 1
-                if entry[1] == 0:
+                turn.users -= 1
+                if turn.users == 0:
                     del self._turns[key]
 
     def _hold_path(self, worker: str) -> Path:

@@ -56,7 +56,17 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from nottwice.core import Contract, Guard, Journal, Keyed, Lookup, Receipt, Reply, SystemClock
+from nottwice.core import (
+    Caller,
+    Contract,
+    Guard,
+    Journal,
+    Keyed,
+    Lookup,
+    Receipt,
+    Reply,
+    SystemClock,
+)
 from nottwice.core.contracts import with_numbers
 
 from .contracts_file import load_contracts
@@ -378,23 +388,9 @@ async def _main(
                 return False
             return True
 
-        def guarded(guard: Guard, name: str, args: dict[str, Any]) -> Receipt:
-            # Calls for other actions go ahead meanwhile. The guard asks whether the client
-            # still waits within this action's turn, so a retry cannot be counted as new.
-            answers: list[bool] = []
-
-            def waiting() -> bool:
-                answers.append(client_waiting())
-                return answers[-1]
-
-            receipt = guard.call(name, args, next(turns), caller_waiting=waiting)
-            try:
-                anyio.from_thread.check_cancelled()
-            except BaseException:  # it gave up just after the receipt was counted as shown
-                if answers and answers[-1]:
-                    guard.receipt_lost(receipt)
-                raise
-            return receipt
+        def guarded(guard: Guard, name: str, args: dict[str, Any], caller: Caller) -> Receipt:
+            # Calls for other actions go ahead meanwhile.
+            return guard.call(name, args, next(turns), caller=caller)
 
         def recover() -> None:
             new_guard().recover()
@@ -412,8 +408,14 @@ async def _main(
             name, args = params.name, dict(params.arguments or {})
             if name not in contracts:
                 return await upstream.call_tool(name, args)
-            guard = guard_for(ctx.session)
-            receipt = await anyio.to_thread.run_sync(guarded, guard, name, args)
+            caller = Caller(still_waiting=client_waiting)
+            try:
+                receipt = await anyio.to_thread.run_sync(
+                    guarded, guard_for(ctx.session), name, args, caller
+                )
+            except anyio.get_cancelled_exc_class():  # the client sent MCP's cancellation notice
+                caller.give_up()
+                raise
             return receipt_result(receipt)
 
         server: Server[Any] = Server(
