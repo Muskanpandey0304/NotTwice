@@ -1,5 +1,5 @@
 [project]
-name = "nottwice"
+name = "NotTwice"
 version = "0.1.0"
 description = "Stops AI agents from doing the same action twice when a tool call fails, and measures what that safety costs."
 readme = "README.md"
