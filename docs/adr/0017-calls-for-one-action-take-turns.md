@@ -15,7 +15,7 @@ One more thing depended on the single lock. When a caller stops waiting, the gua
 
 The journal gives each action, by scope and identity, a turn that one thread holds at a time, and the guard holds it for the whole of a call for that action and while recovering it. Every Guard on one Journal shares these turns, so they also cover the proxy's guard per client. GuardedTools and the proxy drop their own locks, and `acall` runs on a pool of threads (`parallel`, 32 by default).
 
-The guard asks whether the caller still waits (`caller_waiting`) at the end of the call, still within the action's turn, and counts the receipt as shown only if it does. If a caller stops waiting just after that, its receipt is taken back as before, and GuardedTools makes later calls wait until that is done.
+Waiting is the guard's business, in one place: an adapter passes a `Caller` to `Guard.call`, and calls `give_up()` when its caller stops waiting. The guard counts the receipt as shown only while the caller still waits, at the end of the call and within the action's turn. If the caller gives up just after that, `give_up` takes the receipt back before returning, so any retry the caller makes afterwards counts as a retry. A person's answer (`resolve_by_person`) is recorded outside the turn: the journal checks and changes the action in one transaction, and a tool that resolves its own action must not wait for itself.
 
 ## Consequences
 
