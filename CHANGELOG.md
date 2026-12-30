@@ -4,9 +4,14 @@ Each release lists what changed for someone using NotTwice. The design decisions
 
 ## Unreleased
 
+**Read this first: tools may now be called in parallel.** Calls for different actions no longer wait for each other, in `GuardedTools` and in the MCP proxy. If a tool of yours is not safe to call from two threads at once, protect it with a lock of its own. Two identical calls are still never sent at the same time.
+
 - **The MCP proxy reaches remote servers over Streamable HTTP.** `nottwice mcp-proxy --url https://.../mcp` puts the guard in front of a hosted MCP server, with `--header` for authentication; `${NAME}` in a header is read from the environment. `suggest-contracts` takes `--url` too.
 - **The MCP proxy can serve its clients over Streamable HTTP** with `--listen HOST:PORT`. Each client connection is its own agent session, sharing one journal. It listens only on this machine unless given a token (`--listen-token-env NAME`) that every request must carry.
 - **A slow call no longer holds up the others.** Calls for one action still take turns, but calls for other actions run at the same time, in `GuardedTools` (from threads, or `acall` from tasks) and in the MCP proxy, for all its clients. Your tools may therefore be called in parallel, for different actions. `GuardedTools(parallel=...)` sets how many `acall`s run at once (32).
+- **`GuardedTools` can be closed**, with `close()` or a `with` block, letting go of the journal, its lock file and its threads.
+- **The journal records its format.** An older journal is upgraded on opening; one written by a newer NotTwice is refused instead of misread.
+- **Tested on Python 3.11 to 3.14, and on Windows and macOS as well as Linux.**
 - **The demo shop serves over HTTP** with `nottwice mcp-shop --http HOST:PORT`.
 
 ## 0.1.0 (2026-12-30)
