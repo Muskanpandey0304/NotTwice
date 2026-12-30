@@ -2,6 +2,11 @@
 
 Each release lists what changed for someone using NotTwice. The design decisions behind each change are in [docs/adr/](docs/adr/).
 
+## Unreleased
+
+- **The MCP proxy reaches remote servers over Streamable HTTP.** `nottwice mcp-proxy --url https://.../mcp` puts the guard in front of a hosted MCP server, with `--header` for authentication; `${NAME}` in a header is read from the environment. `suggest-contracts` takes `--url` too.
+- **The demo shop serves over HTTP** with `nottwice mcp-shop --http HOST:PORT`.
+
 ## 0.1.0 (2026-12-30)
 
 The first release.

@@ -93,12 +93,21 @@ With no change to the client or the server (`uv sync --extra mcp`):
 uv run nottwice mcp-proxy --contracts examples/shop_contracts.toml -- <command that starts the MCP server>
 ```
 
+For a remote server, give the URL of its Streamable HTTP endpoint instead of a command, and any headers it needs:
+
+```
+uv run nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp --header "Authorization: Bearer ${SERVICE_TOKEN}"
+```
+
+`${NAME}` in a header is read from the environment by the proxy, so a token stays out of the command line and out of your MCP client's settings file: set it in the client's `env` for the proxy instead. Write a literal `$` as `$$`. The proxy itself still talks to your client over stdio, so a client that starts local MCP servers can start it as one.
+
 A proxy started for one task can name it with `--task`. A call that the server's input schema rules out, such as one with a required argument left out, is not sent either.
 
 To start a contracts file for a server you have not described yet:
 
 ```
 uv run nottwice suggest-contracts --out contracts.toml -- <command that starts the MCP server>
+uv run nottwice suggest-contracts --out contracts.toml --url https://example.com/mcp
 ```
 
 It reads the server's tool list and calls no tool. Every tool that may change something starts as `blind`, which is never resent. What the server's MCP hints (`idempotentHint` and so on) or argument names suggest is written as a comment for you to check: the MCP specification says hints cannot be trusted, so they never decide.
@@ -113,6 +122,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A lookup must return every matching item made since the request. The guard does not follow pages.
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
+- The proxy does not reconnect to a server reached by URL. If the server ends the HTTP session, for example by restarting, later calls fail as unclear outcomes, which the guard settles as each contract allows, until the proxy is started again.
 - LangChain's response cache hands out a reply again with the same message ID. If one thread gets the same cached reply twice, the two count as one call.
 - Behind the MCP proxy there is no call ID. A framework that runs a step again sends a new request, and after a successful first call it counts as a new one.
 - The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.

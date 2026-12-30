@@ -1,6 +1,9 @@
-"""Serve one task's fake shop over MCP (stdio), for demos with real MCP clients.
+"""Serve one task's fake shop over MCP, for demos with real MCP clients.
 
     nottwice mcp-shop --task refund-then-email --lose-first-reply refund
+    nottwice mcp-shop --http 127.0.0.1:8765      # Streamable HTTP at http://127.0.0.1:8765/mcp
+
+Over stdio by default, or over Streamable HTTP with --http.
 
 Real effects are printed to stderr as they happen. With --lose-first-reply, the first call
 to that tool takes effect but reports a timeout, like a lost reply. Keyed tools accept an
@@ -71,11 +74,14 @@ def to_result(reply: NetReply) -> types.CallToolResult:
     )
 
 
-def serve(task_id: str, lose_first_reply: str | None = None) -> None:
-    anyio.run(_main, task_id, lose_first_reply)
+def serve(
+    task_id: str, lose_first_reply: str | None = None, http: tuple[str, int] | None = None
+) -> None:
+    """`http` is the host and port to listen on; without it, the shop speaks over stdio."""
+    anyio.run(_main, task_id, lose_first_reply, http)
 
 
-async def _main(task_id: str, lose_first_reply: str | None) -> None:
+async def _main(task_id: str, lose_first_reply: str | None, http: tuple[str, int] | None) -> None:
     task = load_tasks(include_held_out=True)[task_id]
     clock = SimClock()
     started = time.monotonic()
@@ -98,5 +104,14 @@ async def _main(task_id: str, lose_first_reply: str | None) -> None:
 
     server: Server[Any] = Server("nottwice-shop", on_list_tools=list_tools, on_call_tool=call_tool)
     print(f"shop for task {task.id}: {task.prompt}", file=sys.stderr, flush=True)
-    async with stdio_server() as (read, write):
-        await server.run(read, write, server.create_initialization_options())
+    if http is None:
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+        return
+    import uvicorn  # comes with the mcp package
+
+    host, port = http
+    app = server.streamable_http_app(host=host)
+    print(f"listening on http://{host}:{port}/mcp", file=sys.stderr, flush=True)
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    await uvicorn.Server(config).serve()

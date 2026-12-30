@@ -1,6 +1,11 @@
 """Put the guard in front of any MCP server, with no change to the client or the server.
 
     nottwice mcp-proxy --contracts contracts.toml -- <command that starts the server>
+    nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp
+
+The server is either started by the proxy and spoken to over stdio, or reached at the URL of
+its Streamable HTTP endpoint, with any headers it needs (such as an Authorization header). The
+proxy itself always talks to its client over stdio.
 
 Calls to tools named in the contracts file go through the guard and return its receipt; other
 tools pass straight through. The proxy lists the upstream server's tools unchanged, except for
@@ -23,16 +28,22 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
+import string
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
+import httpx2
 from mcp import ClientSession, StdioServerParameters, stdio_client, types
+from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
@@ -40,6 +51,59 @@ from nottwice.core import Contract, Guard, Journal, Keyed, Lookup, Receipt, Repl
 from nottwice.core.contracts import with_numbers
 
 from .contracts_file import load_contracts
+
+
+@dataclass(frozen=True)
+class Upstream:
+    """The MCP server behind the proxy: a command that starts it (stdio), or the URL of its
+    Streamable HTTP endpoint with the headers to send it."""
+
+    command: tuple[str, ...] = ()
+    url: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if bool(self.command) == bool(self.url):
+            raise ValueError("give either the command that starts the server or its URL")
+        if self.headers and not self.url:
+            raise ValueError("headers are sent only to a server reached by URL")
+
+
+def header(text: str, environ: Mapping[str, str] = os.environ) -> tuple[str, str]:
+    """A header from "Name: value". `${NAME}` in the value is read from the environment, so a
+    secret can stay out of the command line and out of an MCP client's settings file."""
+    name, colon, value = text.partition(":")
+    if not colon or not name.strip():
+        raise ValueError(f"a header is written 'Name: value', not {text!r}")
+    try:
+        value = string.Template(value.strip()).substitute(environ)
+    except KeyError as missing:
+        raise ValueError(f"header {name.strip()}: no environment variable {missing}") from None
+    except ValueError:
+        raise ValueError(f"header {name.strip()}: write a literal $ as $$") from None
+    return name.strip(), value
+
+
+@asynccontextmanager
+async def connect(upstream: Upstream) -> AsyncIterator[ClientSession]:
+    """An initialized session with the server, over stdio or HTTP."""
+    if upstream.url:
+        async with (
+            # The MCP library's own timeouts: a server may hold a reply stream open.
+            httpx2.AsyncClient(
+                headers=dict(upstream.headers), timeout=httpx2.Timeout(30.0, read=300.0)
+            ) as http,
+            streamable_http_client(upstream.url, http_client=http) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+        return
+    command = upstream.command
+    params = StdioServerParameters(command=command[0], args=list(command[1:]))
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        yield session
 
 
 def reply_from(result: Any) -> Reply:
@@ -165,36 +229,30 @@ async def all_tools(session: ClientSession) -> list[Any]:
     return tools
 
 
-def list_server_tools(command: Sequence[str]) -> list[Any]:
-    """Start an MCP server, ask it for its tools, and stop it. No tool is called."""
+def list_server_tools(server: Upstream) -> list[Any]:
+    """Ask an MCP server for its tools, starting it first if it is a command. No tool is
+    called."""
 
     async def listing() -> list[Any]:
-        params = StdioServerParameters(command=command[0], args=list(command[1:]))
-        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-            await session.initialize()
+        async with connect(server) as session:
             return await all_tools(session)
 
     return anyio.run(listing)
 
 
 def serve(
-    contracts_path: Path, command: Sequence[str], *, journal: Path, task: str | None = None
+    contracts_path: Path, server: Upstream, *, journal: Path, task: str | None = None
 ) -> None:
     """`task` names the task this proxy serves, so that a restart of it does not repeat what it
     did. Without it, what an earlier run was told was done can be asked for again."""
-    anyio.run(_main, contracts_path, list(command), journal, task)
+    anyio.run(_main, contracts_path, server, journal, task)
 
 
 async def _main(
-    contracts_path: Path, command: list[str], journal_path: Path, task: str | None
+    contracts_path: Path, remote: Upstream, journal_path: Path, task: str | None
 ) -> None:
     contracts = load_contracts(contracts_path)
-    upstream_params = StdioServerParameters(command=command[0], args=command[1:])
-    async with (
-        stdio_client(upstream_params) as (up_read, up_write),
-        ClientSession(up_read, up_write) as upstream,
-    ):
-        await upstream.initialize()
+    async with connect(remote) as upstream:
         transport = McpTransport(upstream)
         transport.learn(await all_tools(upstream))
         for name, schema in transport.schemas.items():

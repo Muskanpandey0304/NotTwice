@@ -263,25 +263,48 @@ def cmd_check_ollama(args: argparse.Namespace) -> int:
 def cmd_mcp_shop(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_shop import serve
 
-    serve(args.task, None if args.lose_first_reply == "none" else args.lose_first_reply)
+    http = None
+    if args.http:
+        host, colon, port = args.http.rpartition(":")
+        if not colon or not port.isdigit():
+            print(f"--http takes HOST:PORT, not {args.http!r}", file=sys.stderr)
+            return 2
+        http = (host or "127.0.0.1", int(port))
+    serve(args.task, None if args.lose_first_reply == "none" else args.lose_first_reply, http)
     return 0
+
+
+def _upstream(args: argparse.Namespace) -> Any:
+    """The MCP server the command names: --url and --header, or a command after --. Prints
+    what is wrong and returns None if it is neither or both."""
+    from nottwice.adapters.mcp_proxy import Upstream, header
+
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    try:
+        headers = dict(header(text) for text in args.header)
+        return Upstream(command=tuple(command), url=args.url, headers=headers)
+    except ValueError as error:
+        print(
+            f"{error}: --url <server URL>, or -- <command that starts the server>",
+            file=sys.stderr,
+        )
+        return None
 
 
 def cmd_suggest_contracts(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_proxy import list_server_tools
     from nottwice.adapters.suggest import suggest_contracts
 
-    command = list(args.command)
-    if command and command[0] == "--":
-        command = command[1:]
-    if not command:
-        print("give the command that starts the MCP server after --", file=sys.stderr)
+    server = _upstream(args)
+    if server is None:
         return 2
     out = Path(args.out) if args.out else None
     if out and out.exists():
         print(f"{out} already exists; not overwriting it", file=sys.stderr)
         return 2
-    draft = suggest_contracts(list_server_tools(command))
+    draft = suggest_contracts(list_server_tools(server))
     if out:
         out.write_text(draft, encoding="utf-8")
         print(f"wrote {out}; check every line before using it")
@@ -293,13 +316,10 @@ def cmd_suggest_contracts(args: argparse.Namespace) -> int:
 def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_proxy import serve
 
-    command = list(args.command)
-    if command and command[0] == "--":
-        command = command[1:]
-    if not command:
-        print("give the command that starts the MCP server after --", file=sys.stderr)
+    server = _upstream(args)
+    if server is None:
         return 2
-    serve(Path(args.contracts), command, journal=Path(args.journal), task=args.task)
+    serve(Path(args.contracts), server, journal=Path(args.journal), task=args.task)
     return 0
 
 
@@ -457,6 +477,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="refund",
         help="tool whose first call acts but reports a timeout ('none' to turn off)",
     )
+    shop.add_argument("--http", metavar="HOST:PORT", help="serve over Streamable HTTP")
     shop.set_defaults(func=cmd_mcp_shop)
 
     proxy = sub.add_parser(
@@ -467,20 +488,32 @@ def build_parser() -> argparse.ArgumentParser:
         "suggest-contracts", help="draft contracts from an MCP server's tools (needs [mcp])"
     )
     suggest.add_argument("--out", help="write the draft here instead of printing it")
+    _server_arguments(suggest)
     suggest.add_argument(
-        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
+        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>, if no --url"
     )
     suggest.set_defaults(func=cmd_suggest_contracts)
     proxy.add_argument("--journal", default="nottwice.db")
+    _server_arguments(proxy)
     proxy.add_argument(
         "--task",
         help="the one task this proxy serves: a restart then does not repeat what it already did",
     )
     proxy.add_argument(
-        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>"
+        "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>, if no --url"
     )
     proxy.set_defaults(func=cmd_mcp_proxy)
     return parser
+
+
+def _server_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--url", help="the server's Streamable HTTP endpoint, instead of a command")
+    parser.add_argument(
+        "--header",
+        action="append",
+        default=[],
+        help="'Name: value' to send to the --url server; ${VAR} reads an environment variable",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
