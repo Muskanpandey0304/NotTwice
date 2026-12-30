@@ -174,6 +174,19 @@ class GuardedTools:
         self._turns = itertools.count(1)  # next() is atomic, so threads may share it
         self._workers = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="nottwice")
 
+    def close(self) -> None:
+        """Let go of the journal, its lock file and the worker threads, after any call still
+        in progress has ended. A `with GuardedTools(...) as tools:` block does this at its end.
+        Safe to call twice; the object cannot be used afterwards."""
+        self._workers.shutdown(wait=True)
+        self.guard.journal.close()
+
+    def __enter__(self) -> GuardedTools:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     def read(self, function: F) -> F:
         """Register a read-only tool (for example the lookup a Lookup contract uses)."""
         self.transport.functions[function.__name__] = function

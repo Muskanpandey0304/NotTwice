@@ -174,6 +174,8 @@ The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`:
 
 Each action also records its owner, the worker (Journal object) that last changed it. A worker holds an exclusive lock on a file of its own beside the journal while it is open, and the operating system releases it when the process ends. An unfinished action whose owner still holds its lock is being carried out: `recover()` leaves it alone, and another worker that asks for it is told so and sends nothing. Every change of state checks that the action is still as the worker read it ([ADR 0016](adr/0016-an-action-belongs-to-the-worker-carrying-it-out.md)).
 
+The journal records its format in SQLite's `user_version`. A journal made by an older NotTwice is upgraded when it is opened, in one transaction, and one made by a newer NotTwice is refused rather than misread (`JournalTooNew`).
+
 The guard sends an action's arguments as the journal holds them, on the first try and on every resend, so they must come back exactly as given. JSON values are kept as they are, and Decimal, datetime, date, time, UUID, bytes, tuples, sets and dicts with keys that are not text are kept with a tag (`core/values.py`). Any other value is refused before anything is recorded or sent: kept as text, a resend would send something else.
 
 ```mermaid

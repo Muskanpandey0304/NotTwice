@@ -109,7 +109,15 @@ class Action:
     owner: str | None = None  # the worker that last worked on it
 
 
+# The journal's format, kept in SQLite's user_version. Raise it, with a step in
+# Journal._upgrade, whenever the tables change, so an older journal is upgraded on opening.
+SCHEMA_VERSION = 1
+
 _WORKER = re.compile(r"[0-9a-f]{32}")
+
+
+class JournalTooNew(Exception):
+    """The journal was written by a newer NotTwice, whose format this one cannot read."""
 
 
 @dataclass
@@ -177,10 +185,15 @@ class Journal:
             # where a plain sync stops at the drive's cache.
             self._conn.execute("PRAGMA synchronous=FULL")
             self._conn.execute("PRAGMA fullfsync=ON")
+        made_by = self._version()
+        if made_by > SCHEMA_VERSION:
+            self._conn.close()
+            raise JournalTooNew(
+                f"{self.path} was written by a newer NotTwice (journal format {made_by}, this "
+                f"one reads up to {SCHEMA_VERSION}); upgrade NotTwice to use it"
+            )
         self._conn.executescript(_SCHEMA)
-        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(actions)")}
-        if "owner" not in columns:  # a journal from before owners: its actions have none
-            self._conn.execute("ALTER TABLE actions ADD COLUMN owner TEXT")
+        self._upgrade()
         self.worker = uuid.uuid4().hex
         self._presence: sqlite3.Connection | None = None
         self.presence_path: Path | None = None
@@ -192,7 +205,24 @@ class Journal:
             )
             self._presence.execute("BEGIN EXCLUSIVE")  # held until this worker ends
 
+    def _version(self) -> int:
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def _upgrade(self) -> None:
+        """Bring a journal made by an older NotTwice up to SCHEMA_VERSION, one step at a time,
+        in one transaction: two processes opening it at once upgrade it once."""
+        with self._tx() as conn:
+            version = self._version()
+            if version < 1:  # 0.1.0 before owners: its actions have none
+                columns = {row["name"] for row in conn.execute("PRAGMA table_info(actions)")}
+                if "owner" not in columns:
+                    conn.execute("ALTER TABLE actions ADD COLUMN owner TEXT")
+            # Add the next step here, `if version < 2: ...`, and raise SCHEMA_VERSION.
+            if version < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
     def close(self) -> None:
+        """Let go of the file and of this worker's lock file. Safe to call twice."""
         self._conn.close()
         if self._presence is not None:
             self._presence.close()

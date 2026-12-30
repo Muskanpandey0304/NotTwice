@@ -12,9 +12,12 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nottwice import Keyed
 from nottwice.adapters.functions import GuardedTools
 from nottwice.core import Journal, State
+from nottwice.core.journal import SCHEMA_VERSION, JournalTooNew
 
 from .fakes import FakeClock
 
@@ -123,3 +126,48 @@ def test_a_journal_made_before_owners_existed_is_upgraded(tmp_path: Path) -> Non
     tools.recover()  # an action with no owner was left by a process that is gone
     assert [a.state for a in tools.guard.actions()] == [State.DONE]
     assert sends == ["a1"]
+    tools.close()
+    upgraded = sqlite3.connect(path)
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    upgraded.close()
+
+
+def test_a_new_journal_records_its_format(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "j.db")
+    assert journal._version() == SCHEMA_VERSION
+    journal.close()
+    reopened = Journal(tmp_path / "j.db")  # opening it again changes nothing
+    assert reopened._version() == SCHEMA_VERSION
+    reopened.close()
+
+
+def test_a_journal_from_a_newer_nottwice_is_refused_and_left_alone(tmp_path: Path) -> None:
+    path = tmp_path / "j.db"
+    newer = sqlite3.connect(path)
+    newer.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    newer.execute("CREATE TABLE future (x)")
+    newer.commit()
+    newer.close()
+    with pytest.raises(JournalTooNew, match="upgrade NotTwice"):
+        Journal(path)
+    after = sqlite3.connect(path)
+    tables = {row[0] for row in after.execute("SELECT name FROM sqlite_master")}
+    after.close()
+    assert tables == {"future"}  # nothing was added to it
+
+
+def test_closing_the_tools_lets_go_of_the_journal(tmp_path: Path) -> None:
+    with GuardedTools(tmp_path / "j.db", clock=FakeClock()) as tools:
+
+        @tools.guarded(Keyed(identify=("order_id",)))
+        def charge(order_id: str, idempotency_key: str) -> dict[str, Any]:
+            return {}
+
+        tools.call("charge", ORDER)
+        hold = tools.guard.journal.presence_path
+        assert hold is not None
+        assert hold.exists()
+    assert not hold.exists()
+    tools.close()  # a second close does nothing
+    with pytest.raises(sqlite3.ProgrammingError):
+        tools.call("charge", ORDER)
