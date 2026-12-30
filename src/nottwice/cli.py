@@ -262,23 +262,16 @@ def cmd_check_ollama(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp_shop(args: argparse.Namespace) -> int:
+    from nottwice.adapters.mcp_proxy import Listen
     from nottwice.adapters.mcp_shop import serve
 
-    http = None
-    if args.http:
-        http = _host_port(args.http)
-        if http is None:
-            print(f"--http takes HOST:PORT, not {args.http!r}", file=sys.stderr)
-            return 2
+    try:
+        http = Listen.parse(args.http) if args.http else None
+    except ValueError as error:
+        print(f"--http: {error}", file=sys.stderr)
+        return 2
     serve(args.task, None if args.lose_first_reply == "none" else args.lose_first_reply, http)
     return 0
-
-
-def _host_port(text: str) -> tuple[str, int] | None:
-    host, colon, port = text.rpartition(":")
-    if not colon or not port.isdigit():
-        return None
-    return host.strip("[]") or "127.0.0.1", int(port)
 
 
 def _upstream(args: argparse.Namespace) -> Any:
@@ -291,12 +284,13 @@ def _upstream(args: argparse.Namespace) -> Any:
         command = command[1:]
     try:
         headers = dict(header(text) for text in args.header)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return None
+    try:
         return Upstream(command=tuple(command), url=args.url, headers=headers)
     except ValueError as error:
-        print(
-            f"{error}: --url <server URL>, or -- <command that starts the server>",
-            file=sys.stderr,
-        )
+        print(f"{error}: --url <server URL>, or -- <command that starts it>", file=sys.stderr)
         return None
 
 
@@ -326,25 +320,17 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     server = _upstream(args)
     if server is None:
         return 2
-    listen = None
-    if args.listen:
-        where = _host_port(args.listen)
-        if where is None:
-            print(f"--listen takes HOST:PORT, not {args.listen!r}", file=sys.stderr)
-            return 2
-        token = None
-        if args.listen_token_env:
-            token = os.environ.get(args.listen_token_env)
-            if not token:
-                print(
-                    f"the environment variable {args.listen_token_env} is not set", file=sys.stderr
-                )
-                return 2
-        try:
-            listen = Listen(*where, token=token)
-        except ValueError as error:
-            print(f"{error} (--listen-token-env NAME)", file=sys.stderr)
-            return 2
+    name = args.listen_token_env
+    token = os.environ.get(name) if name else None
+    if name and not token:
+        print(f"the environment variable {name} is not set", file=sys.stderr)
+        return 2
+    try:
+        listen = Listen.parse(args.listen, token) if args.listen else None
+    except ValueError as error:
+        hint = " (--listen-token-env NAME)" if "token" in str(error) else ""
+        print(f"--listen: {error}{hint}", file=sys.stderr)
+        return 2
     serve(Path(args.contracts), server, journal=Path(args.journal), task=args.task, listen=listen)
     return 0
 

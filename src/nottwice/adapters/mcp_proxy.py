@@ -98,6 +98,14 @@ class Listen:
                 "give a token, or listen on 127.0.0.1"
             )
 
+    @classmethod
+    def parse(cls, text: str, token: str | None = None) -> Listen:
+        """From "HOST:PORT"; a missing host means 127.0.0.1."""
+        host, colon, port = text.rpartition(":")
+        if not colon or not port.isdigit():
+            raise ValueError(f"an address is written HOST:PORT, not {text!r}")
+        return cls(host.strip("[]") or "127.0.0.1", int(port), token)
+
 
 def require_token(app: Any, token: str) -> Any:
     """`app`, answering 401 to an HTTP request that does not carry the token."""
@@ -125,15 +133,16 @@ def header(text: str, environ: Mapping[str, str] = os.environ) -> tuple[str, str
     """A header from "Name: value". `${NAME}` in the value is read from the environment, so a
     secret can stay out of the command line and out of an MCP client's settings file."""
     name, colon, value = text.partition(":")
-    if not colon or not name.strip():
+    name = name.strip()
+    if not colon or not name:
         raise ValueError(f"a header is written 'Name: value', not {text!r}")
     try:
         value = string.Template(value.strip()).substitute(environ)
     except KeyError as missing:
-        raise ValueError(f"header {name.strip()}: no environment variable {missing}") from None
+        raise ValueError(f"header {name}: no environment variable {missing}") from None
     except ValueError:
-        raise ValueError(f"header {name.strip()}: write a literal $ as $$") from None
-    return name.strip(), value
+        raise ValueError(f"header {name}: write a literal $ as $$") from None
+    return name, value
 
 
 @asynccontextmanager
@@ -150,12 +159,31 @@ async def connect(upstream: Upstream) -> AsyncIterator[ClientSession]:
         ):
             await session.initialize()
             yield session
+    else:
+        command = upstream.command
+        params = StdioServerParameters(command=command[0], args=list(command[1:]))
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            yield session
+
+
+async def run_server(server: Server[Any], listen: Listen | None, name: str) -> None:
+    """Serve one client over stdio, or, with `listen`, clients over Streamable HTTP. The
+    sessions are stateful, so each client keeps one session for all its requests."""
+    if listen is None:
+        async with stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
         return
-    command = upstream.command
-    params = StdioServerParameters(command=command[0], args=list(command[1:]))
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
-        yield session
+    import uvicorn  # comes with the mcp package
+
+    app = server.streamable_http_app(host=listen.host)
+    if listen.token:
+        app = require_token(app, listen.token)
+    print(
+        f"{name} listening on http://{listen.host}:{listen.port}/mcp", file=sys.stderr, flush=True
+    )
+    config = uvicorn.Config(app, host=listen.host, port=listen.port, log_level="warning")
+    await uvicorn.Server(config).serve()
 
 
 def reply_from(result: Any) -> Reply:
@@ -378,20 +406,6 @@ async def _main(
         server: Server[Any] = Server(
             "nottwice-proxy", on_list_tools=list_tools, on_call_tool=call_tool
         )
-        if listen is None:
-            async with stdio_server() as (read, write):
-                await server.run(read, write, server.create_initialization_options())
-            return
-        import uvicorn  # comes with the mcp package
-
-        # Stateful sessions: a client's retry must reach the guard session that saw the call.
-        app = server.streamable_http_app(host=listen.host)
-        if listen.token:
-            app = require_token(app, listen.token)
-        print(
-            f"nottwice proxy listening on http://{listen.host}:{listen.port}/mcp",
-            file=sys.stderr,
-            flush=True,
-        )
-        config = uvicorn.Config(app, host=listen.host, port=listen.port, log_level="warning")
-        await uvicorn.Server(config).serve()
+        # A client's retry must reach the guard session that saw its call: run_server keeps
+        # one session per client.
+        await run_server(server, listen, "nottwice proxy")

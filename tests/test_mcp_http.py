@@ -14,8 +14,8 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import Iterator
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,24 +26,20 @@ pytest.importorskip("mcp")
 import anyio
 import httpx2
 from mcp import ClientSession, StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamable_http_client
 
 from nottwice.adapters.contracts_file import load_contracts
-from nottwice.adapters.mcp_proxy import Listen, Upstream, header
+from nottwice.adapters.mcp_proxy import Listen, Upstream, connect, header
 from nottwice.cli import main
 
-ROOT = Path(__file__).resolve().parents[1]
+from .test_mcp import REFUND, ROOT, SHOP, _text
+
 CONTRACTS = ROOT / "examples" / "shop_contracts.toml"
-REFUND = {"order_id": "1042", "amount": 10}
 
 
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return int(probe.getsockname()[1])
-
-
-SHOP = [sys.executable, "-m", "nottwice.cli", "mcp-shop", "--task", "refund-single"]
 
 
 @contextmanager
@@ -76,7 +72,7 @@ def shop_url() -> Iterator[str]:
         yield url
 
 
-def _listening_proxy(tmp_path: Path, token: str | None = None) -> Any:
+def _listening_proxy(tmp_path: Path, token: str | None = None) -> AbstractContextManager[str]:
     """The proxy, listening over HTTP, in front of the shop over stdio."""
     port = _free_port()
     command = [
@@ -90,17 +86,10 @@ def _listening_proxy(tmp_path: Path, token: str | None = None) -> Any:
     return _listening([*command, "--", *SHOP], port, env)
 
 
-@asynccontextmanager
-async def _http_session(
+def _http_session(
     url: str, headers: dict[str, str] | None = None
-) -> AsyncIterator[ClientSession]:
-    async with (
-        httpx2.AsyncClient(headers=headers) as http,
-        streamable_http_client(url, http_client=http) as (read, write),
-        ClientSession(read, write) as session,
-    ):
-        await session.initialize()
-        yield session
+) -> AbstractAsyncContextManager[ClientSession]:
+    return connect(Upstream(url=url, headers=headers or {}))
 
 
 async def _naive_retry(session: ClientSession) -> dict[str, Any]:
@@ -111,8 +100,8 @@ async def _naive_retry(session: ClientSession) -> dict[str, Any]:
         await session.call_tool("refund", REFUND)
     order = await session.call_tool("get_order", {"order_id": "1042"})
     return {
-        "first": first.content[0].text,  # type: ignore[union-attr]
-        "refunded": json.loads(order.content[0].text)["order"]["refunded"],  # type: ignore[union-attr]
+        "first": _text(first),
+        "refunded": json.loads(_text(order))["order"]["refunded"],
         "refund_args": set(tools["refund"].input_schema["properties"]),
     }
 
@@ -205,10 +194,10 @@ def test_two_clients_who_each_want_a_refund_get_two(tmp_path: Path) -> None:
         for _ in range(2):  # two separate agents, one after the other
             async with _http_session(url) as session:
                 answer = await session.call_tool("refund", REFUND)
-                receipts.append(json.loads(answer.content[0].text))  # type: ignore[union-attr]
+                receipts.append(json.loads(_text(answer)))
         async with _http_session(url) as session:
             order = await session.call_tool("get_order", {"order_id": "1042"})
-            receipts.append(json.loads(order.content[0].text))  # type: ignore[union-attr]
+            receipts.append(json.loads(_text(order)))
         return receipts
 
     with _listening_proxy(tmp_path) as url:
