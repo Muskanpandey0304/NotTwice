@@ -6,11 +6,19 @@ on:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # The journal relies on the operating system's file locks and disk syncs, which
+        # differ on Windows and macOS, so the tests run there too.
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:
@@ -35,7 +43,7 @@ jobs:
           uv run nottwice grid --out ci-results
           uv run nottwice inspector --out ci-results/inspector/index.html
       - uses: actions/upload-artifact@v4
-        if: matrix.python-version == '3.11'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
         with:
           name: scripted-results
           path: ci-results/

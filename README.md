@@ -3,7 +3,7 @@
 [![ci](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml/badge.svg)](https://github.com/Muskanpandey0304/NotTwice/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://github.com/Muskanpandey0304/NotTwice/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/nottwice)](https://pypi.org/project/nottwice/)
-![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![Python 3.11 to 3.14](https://img.shields.io/badge/python-3.11%20to%203.14-blue)
 ![Guard dependencies: none](https://img.shields.io/badge/guard%20dependencies-none-brightgreen)
 [![Run inspector](https://img.shields.io/badge/run%20inspector-live-brightgreen)](https://muskanpandey0304.github.io/NotTwice/)
 
