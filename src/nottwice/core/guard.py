@@ -41,6 +41,7 @@ from .journal import Action, Journal
 from .lookup import Answer, at, moment, read_reply
 from .receipts import Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
+from .values import record_args
 
 IdentityMode = Literal["scoped", "content", "model_key"]
 EventHook = Callable[[str, dict[str, Any]], None]
@@ -126,6 +127,9 @@ class Guard:
             for name in (contract.ref_param, contract.expiry_param):
                 if name:
                     args.pop(name, None)
+        # The journal must keep the arguments exactly, since it is what gets sent; one it
+        # cannot keep stops the call here, before anything is recorded or sent.
+        record_args(args)
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
 

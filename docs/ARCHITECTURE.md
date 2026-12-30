@@ -171,6 +171,8 @@ The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`:
 - `shown`: the last status each agent session was shown for each action. The occurrence rule reads this table.
 - `calls`: one row per tool call the guard received, and what it decided.
 
+The guard sends an action's arguments as the journal holds them, on the first try and on every resend, so they must come back exactly as given. JSON values are kept as they are, and Decimal, datetime, date, time, UUID, bytes, tuples, sets and dicts with keys that are not text are kept with a tag (`core/values.py`). Any other value is refused before anything is recorded or sent: kept as text, a resend would send something else.
+
 ```mermaid
 stateDiagram-v2
     [*] --> SENDING: committed before the request leaves

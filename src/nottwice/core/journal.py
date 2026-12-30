@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .states import UNFINISHED, InvalidTransition, State, check_transition
+from .values import record, record_args, restore
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -106,11 +107,11 @@ def _row_to_action(row: sqlite3.Row) -> Action:
         occurrence=row["occurrence"],
         state=State(row["state"]),
         idem_key=row["idem_key"],
-        args=json.loads(row["args"]),
+        args=restore(json.loads(row["args"])),
         attempts=row["attempts"],
         first_sent_at=row["first_sent_at"],
         last_sent_at=row["last_sent_at"],
-        result=json.loads(row["result"]) if row["result"] is not None else None,
+        result=restore(json.loads(row["result"])) if row["result"] is not None else None,
         detail=row["detail"],
         session=row["session"],
         turn=row["turn"],
@@ -196,7 +197,7 @@ class Journal:
                     occurrence,
                     State.SENDING.value,
                     idem_key,
-                    json.dumps(args, sort_keys=True, default=str),
+                    json.dumps(record_args(args), sort_keys=True),
                     now,
                     now,
                     session,
@@ -281,7 +282,8 @@ class Journal:
                 values.append(detail)
             if result is not None:
                 sets.append("result = ?")
-                values.append(json.dumps(result, sort_keys=True, default=str))
+                # Only shown, never sent, so what cannot be kept exactly is kept as text.
+                values.append(json.dumps(record(result, lenient=True), sort_keys=True))
             if sent:
                 sets += ["attempts = attempts + 1", "last_sent_at = ?"]
                 values.append(now)

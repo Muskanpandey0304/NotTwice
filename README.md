@@ -243,6 +243,8 @@ Tools may be `async def`. From async code, use `receipt = await tools.acall(...)
 
 A call with arguments the function cannot take, such as a name it does not have or a required one left out, is not made: the receipt says `not_done` and why, so the model can correct it.
 
+Arguments are recorded in the journal and sent from there, so they reach your tool as given, also on a resend after a crash: JSON values, and `Decimal`, `datetime`, `date`, `time`, `UUID`, `bytes`, tuples and sets. A call with any other kind of value raises `TypeError` before anything is sent.
+
 If your framework gives each tool call an ID, pass it: `tools.call(name, args, call_id=...)`. A step that the framework runs again is then answered from the first time, and nothing is sent twice. An ID must never be used for a second request, not even in a later run: if your model numbers its calls afresh in every reply (`call_0`), put the reply's ID in front.
 
 The arguments named in `identify` decide whether two calls ask for the same thing. Their values must match exactly, apart from spaces and `10` against `10.0`, so account `00123` is not account `123`. Where your service treats two ways of writing as one, add `numbers=(...)` or `ignore_case=(...)` to the contract. Arguments annotated as numbers get `numbers` by themselves.
