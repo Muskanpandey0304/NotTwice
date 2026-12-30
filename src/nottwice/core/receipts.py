@@ -9,7 +9,7 @@ from .journal import Action
 from .states import State
 
 ReceiptStatus = Literal["done", "not_done", "needs_human"]
-Decision = Literal["new", "retry", "replay"]
+Decision = Literal["new", "retry", "replay", "rerun"]
 
 
 @dataclass(frozen=True)
@@ -59,12 +59,19 @@ def status_of(state: State) -> ReceiptStatus:
     return "needs_human"
 
 
+_DONE = "Done. Do not call it again unless the task asks for another one."
+_UNKNOWN = (
+    "The outcome is unknown and cannot be checked safely, so nothing was resent. "
+    "A person must check before anyone retries."
+)
+
 _NOTES: dict[tuple[Decision, ReceiptStatus], str] = {
-    ("new", "done"): "Done. Do not call it again unless the task asks for another one.",
-    ("new", "needs_human"): (
-        "The outcome is unknown and cannot be checked safely, so nothing was resent. "
-        "A person must check before anyone retries."
-    ),
+    ("new", "done"): _DONE,
+    ("new", "needs_human"): _UNKNOWN,
+    # One call run again by a framework. The agent never got an answer to it, so it reads
+    # like a first answer.
+    ("rerun", "done"): _DONE,
+    ("rerun", "needs_human"): _UNKNOWN,
     ("retry", "done"): (
         "This repeats your earlier call. That action was carried out once; nothing new was "
         "done. If you want another one, call the tool again."

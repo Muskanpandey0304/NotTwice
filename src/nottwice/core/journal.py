@@ -7,6 +7,8 @@ Tables:
     shown    the last status each agent session was shown for each action. The occurrence
              rule reads this.
     calls    one row per tool call the guard received, and what it decided.
+    call_ids the action that each caller-given call ID asked for, so that a call which is
+             run again finds it.
 
 Writes commit before the guard sends anything, and each commit is forced to disk, so
 neither a crash nor a power cut can lose an action that may have happened (as far as the
@@ -65,6 +67,12 @@ CREATE TABLE IF NOT EXISTS calls (
     decision  TEXT NOT NULL,
     at        REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS call_ids (
+    scope     TEXT NOT NULL,
+    call_id   TEXT NOT NULL,
+    action_id TEXT NOT NULL,
+    PRIMARY KEY (scope, call_id)
+);
 """
 
 
@@ -108,6 +116,13 @@ def _row_to_action(row: sqlite3.Row) -> Action:
         turn=row["turn"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _bind(conn: sqlite3.Connection, scope: str, call_id: str, action_id: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO call_ids (scope, call_id, action_id) VALUES (?, ?, ?)",
+        (scope, call_id, action_id),
     )
 
 
@@ -163,8 +178,10 @@ class Journal:
         session: str,
         turn: int,
         now: float,
+        call_id: str | None = None,
     ) -> Action:
-        """Insert a new action in state SENDING, committed before its first send."""
+        """Insert a new action in state SENDING, committed before its first send. A call ID
+        is committed with it, so a crash cannot keep one and lose the other."""
         with self._tx() as conn:
             conn.execute(
                 "INSERT INTO actions (action_id, scope, tool, identity, occurrence, state, "
@@ -188,7 +205,23 @@ class Journal:
                     now,
                 ),
             )
+            if call_id is not None:
+                _bind(conn, scope, call_id, action_id)
         return self.get(action_id)
+
+    def bind_call_id(self, scope: str, call_id: str, action_id: str) -> None:
+        """Say which action the call with this ID asked for."""
+        with self._tx() as conn:
+            _bind(conn, scope, call_id, action_id)
+
+    def action_for_call_id(self, scope: str, call_id: str) -> Action | None:
+        rows = self._rows(
+            "SELECT actions.* FROM call_ids JOIN actions USING (action_id) "
+            "WHERE call_ids.scope = ? AND call_ids.call_id = ?",
+            scope,
+            call_id,
+        )
+        return _row_to_action(rows[0]) if rows else None
 
     def get(self, action_id: str) -> Action:
         rows = self._rows("SELECT * FROM actions WHERE action_id = ?", action_id)

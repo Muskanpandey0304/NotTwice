@@ -50,7 +50,7 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 - **The retry-or-repeat rule.** A call counts as a retry of an earlier one only if this agent session hasn't yet been told the earlier one was done. So "retry after a timeout" is caught, while "give two credits" still gives two. Across runs, it depends on whether you [name the task](#across-runs).
 - **The lab.** A simulated shop with 8 tools of 4 kinds (keyed, lookup, blind, naturally safe), 9 fault types (lost requests, lost replies, late commits, false errors, double delivery, partial batches, crashes, stale lookups, late redelivery), a simulated clock, 32 tasks (5 held out, 8 written for a follow-up), 11 strategies, and a grader that reads what really happened. There is no LLM judge.
 - **Local models only.** The agent runs on Ollama. Every model response is recorded on the machine that ran it, so a run can be replayed exactly without a GPU. The recordings are not in this repository.
-- **Two ways to use it.** Guard your own Python functions, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
+- **Three ways to use it.** Guard your own Python functions, run a [LangGraph](#with-langgraph) agent's tools through the guard, or put the guard in front of any MCP server with `nottwice mcp-proxy`.
 
 ## Results: a local model
 
@@ -243,6 +243,8 @@ Tools may be `async def`. From async code, use `receipt = await tools.acall(...)
 
 A call with arguments the function cannot take, such as a name it does not have or a required one left out, is not made: the receipt says `not_done` and why, so the model can correct it.
 
+If your framework gives each tool call an ID, pass it: `tools.call(name, args, call_id=...)`. A step that the framework runs again is then answered from the first time, and nothing is sent twice. An ID must never be used for a second request, not even in a later run: if your model numbers its calls afresh in every reply (`call_0`), put the reply's ID in front.
+
 The arguments named in `identify` decide whether two calls ask for the same thing. Their values must match exactly, apart from spaces and `10` against `10.0`, so account `00123` is not account `123`. Where your service treats two ways of writing as one, add `numbers=(...)` or `ignore_case=(...)` to the contract. Arguments annotated as numbers get `numbers` by themselves.
 
 When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `needs_human`. If your service guarantees that a late request can no longer run, set `on_not_found="resend"` in the contract. If it can also enforce that itself, give the contract `ref_param`, `expiry_param` and `expires_after`: the guard then sends a reference and a deadline, and resends on its own. If the lookup reply says how recent it is, name that field in `as_of_field`, so a lagging answer is not taken as proof.
@@ -266,6 +268,21 @@ The journal outlives your program, so the guard has to know whether a later run 
 
 - **Name the task** if it can be restarted, for example `GuardedTools("nottwice.db", task="ticket-123")`. A restart then does not repeat what the task already did.
 - **Without a name**, each run stands on its own. An action that an earlier run was told was done is carried out again when asked for. An action whose result never reached the agent, or is still unknown, is not.
+
+### With LangGraph
+
+LangGraph runs a node again after an interrupt, on a retry and when a stopped run is resumed, so a tool in it can run twice. Its [documentation](https://docs.langchain.com/oss/python/langgraph/interrupts) asks for side effects that are safe to repeat. `guarded_tool_node` takes the place of `ToolNode` and provides that (`uv sync --extra langgraph`):
+
+```python
+from nottwice.adapters.langgraph_node import guarded_tool_node, tool_schemas
+
+model = chat_model.bind_tools(tool_schemas(tools))  # without the arguments the guard fills in
+graph.add_node("tools", guarded_tool_node(tools))
+```
+
+`uv run python examples/langgraph_refund.py` shows the difference without a model: LangGraph retries a step, a plain `ToolNode` refunds twice and the guarded node once.
+
+Each call is known by the thread (in a graph without one, the task), the model's message and the call's own ID, and a re-run keeps all three. Ask for approval in a node before this one, not inside a guarded tool. Going back to a checkpoint from before the model's reply asks the model again, and what it asks then is a new request.
 
 ### In front of an MCP server
 
@@ -292,6 +309,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A crash at every point of the protocol, for every task.
 - A golden scripted grid of about 2,000 runs, with exact outcome counts stored.
 - End to end over MCP: a naive client refunds twice against the shop, and once through the proxy.
+- LangGraph, run for real: after an interrupt, a retry, a crash, a restart and from an earlier checkpoint, a plain `ToolNode` refunds twice and the guarded node once.
 - ruff, mypy in strict mode, and CI on Python 3.11 and 3.12.
 
 ## Design and method
@@ -310,6 +328,8 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A lookup must return every matching item made since the request. The guard does not follow pages.
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
+- LangChain's response cache hands out a reply again with the same message ID. If one thread gets the same cached reply twice, the two count as one call.
+- Behind the MCP proxy there is no call ID. A framework that runs a step again sends a new request, and after a successful first call it counts as a new one.
 - The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.
 - The shop is simulated, and the results come from one local 7B model.
 

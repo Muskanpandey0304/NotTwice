@@ -12,9 +12,10 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# Only the MCP shop and proxy need a package. The guard, the lab, the experiments, the
-# report and the HTML inspector use the standard library alone.
+# Only the MCP shop and proxy, and the LangGraph node, need a package. The guard, the lab,
+# the experiments, the report and the HTML inspector use the standard library alone.
 mcp = ["mcp>=2.3"]
+langgraph = ["langgraph>=1.0"]
 
 [project.scripts]
 nottwice = "nottwice.cli:main"

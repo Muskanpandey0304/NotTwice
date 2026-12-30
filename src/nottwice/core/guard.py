@@ -21,6 +21,10 @@ Actions from an earlier session depend on what the scope stands for. If it is on
 restart, and its actions are replayed in order. If unrelated runs share the scope, only
 actions whose result never reached a caller are replayed: one that an earlier run was told
 was done is finished, and asking for it again is a new request.
+
+A caller with its own ID for each tool call can pass it as `call_id`. A framework that runs a
+step again (after a pause, a retry or a crash) passes the same ID, and the guard then answers
+from what that call already did, whatever the occurrence rule says.
 """
 
 from __future__ import annotations
@@ -107,7 +111,9 @@ class Guard:
 
     # ---- public API ----------------------------------------------------------------------
 
-    def call(self, tool: str, args: Mapping[str, Any], turn: int = 0) -> Receipt:
+    def call(
+        self, tool: str, args: Mapping[str, Any], turn: int = 0, call_id: str | None = None
+    ) -> Receipt:
         contract = self.contracts[tool]
         args = dict(args)
         model_key = None
@@ -123,9 +129,10 @@ class Guard:
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
 
-        target, decision = self._match(identity, turn)
+        again = self._same_call(call_id, identity)
+        target, decision = (again, "rerun") if again else self._match(identity, turn)
         if target is None:
-            action, created = self._create(tool, identity, args, contract, turn)
+            action, created = self._create(tool, identity, args, contract, turn, call_id)
             decision = "new" if created else self._kind(action)
             self._emit_decision(action, decision, turn)
             if created:
@@ -136,6 +143,8 @@ class Guard:
                 action = self._dispatch(action, contract)
         else:
             action = target
+            if call_id is not None:
+                self.journal.bind_call_id(self.scope, call_id, action.action_id)
             self._emit_decision(action, decision, turn)
             if action.state == State.ESCALATED and isinstance(contract, Keyed | Natural):
                 # Resending is always safe here, so a repeated call earns a fresh try.
@@ -237,6 +246,17 @@ class Guard:
         unique = f"{self.session}/{self._unkeyed_calls}"
         return identity_of(tool, {"unkeyed_call": unique}, ["unkeyed_call"])
 
+    def _same_call(self, call_id: str | None, identity: str) -> Action | None:
+        """The action this very call already asked for. One that failed does not count:
+        nothing happened then, so it may be sent. An ID given to a different action is not
+        taken at its word."""
+        if call_id is None:
+            return None
+        action = self.journal.action_for_call_id(self.scope, call_id)
+        if action is None or action.identity != identity or action.state == State.FAILED:
+            return None
+        return action
+
     def _match(self, identity: str, turn: int) -> tuple[Action | None, Decision]:
         live = [a for a in self.journal.find(self.scope, identity) if a.state != State.FAILED]
         if self.identity_mode != "scoped":
@@ -259,7 +279,13 @@ class Guard:
         return "retry" if action.session == self.session else "replay"
 
     def _create(
-        self, tool: str, identity: str, args: dict[str, Any], contract: Contract, turn: int
+        self,
+        tool: str,
+        identity: str,
+        args: dict[str, Any],
+        contract: Contract,
+        turn: int,
+        call_id: str | None,
     ) -> tuple[Action, bool]:
         """Commit a new occurrence as SENDING. Returns (action, created by this call)."""
         existing = self.journal.find(self.scope, identity)
@@ -277,6 +303,7 @@ class Guard:
                 session=self.session,
                 turn=turn,
                 now=self.clock.now(),
+                call_id=call_id,
             )
         except sqlite3.IntegrityError:
             # Another worker created this occurrence first: use theirs, never send twice.

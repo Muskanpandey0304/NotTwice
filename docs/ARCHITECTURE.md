@@ -77,6 +77,7 @@ nottwice/
 │   │   └── guard.py          # Guard: occurrence rule, sending, settling, recovery
 │   ├── adapters/
 │   │   ├── functions.py      # GuardedTools: guard plain Python functions
+│   │   ├── langgraph_node.py # the guard as a LangGraph tool node       (extra: langgraph)
 │   │   ├── contracts_file.py # contracts from a TOML file
 │   │   ├── mcp_proxy.py      # the guard in front of any MCP server   (extra: mcp)
 │   │   └── mcp_shop.py       # the lab's shop as an MCP server, for demos (extra: mcp)
@@ -105,7 +106,7 @@ nottwice/
 │   │   └── inspector.py      # the static HTML run inspector (+ inspector.html)
 │   └── cli.py                # the `nottwice` command
 ├── experiments/*.toml        # every experiment is a config file
-├── examples/shop_contracts.toml
+├── examples/                 # shop_contracts.toml, langgraph_refund.py
 ├── tests/                    # unit, property-based, crash points, golden grid, MCP end to end
 └── docs/                     # ARCHITECTURE.md, adr/, PREREGISTRATION.md
 ```
@@ -143,8 +144,11 @@ This is the central design problem. When a call arrives, the guard must decide w
 | This session was shown "done" | a new occurrence | the session knows it happened, so a second call is deliberate (or a model mistake, which we measure) |
 | Definitely failed (rejected as invalid) | a new attempt with a new key | nothing happened, so repeating is safe |
 | Made in the same model turn | a new occurrence | nothing has failed yet, so neither can be a retry |
+| Asked for again under the same call ID (below) | the same call: nothing new is sent, unless it had failed | a framework that runs a step again has not made a second request |
 | Made by an earlier session of the same named task, before a crash and restart | replayed in order: the new session's first matching call maps to occurrence 1, its second to occurrence 2, and so on | the restarted agent repeats the task from the start |
 | No task named, and an earlier run was shown "done" | a new occurrence | that request is finished, and nothing says this run is the same task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) |
+
+**Calls with an ID.** A caller that has its own ID for each tool call can pass it (`call_id`). The ID is committed with the action before anything is sent, and a later call with the same ID, for the same action, is answered from what that call did. This covers a framework that runs a step again after a pause, a retry or a crash, which the occurrence rule would take for a deliberate repeat ([ADR 0015](adr/0015-a-call-id-marks-a-call-run-again.md)).
 
 **When the rule guesses wrong.** Suppose the task needs two credits and the first one's outcome is still unknown. The model's second call is treated as a retry, and the receipt says: *"This repeats your earlier call. That action was carried out once; nothing new was done. If you want another one, call the tool again."* The next call is then a new occurrence. So a wrong guess costs one extra model turn instead of a duplicate or a blocked action, provided the model reads the receipt. Whether models do is one of the things we measure.
 
@@ -255,6 +259,8 @@ As an MCP proxy, with no change to the client or the server:
 ```
 nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP server>
 ```
+
+In a LangGraph graph, `guarded_tool_node(tools)` takes the place of `ToolNode` (extra: `langgraph`). It gives each call an ID made from the thread ID (in a graph without one, LangGraph's name for the task), the ID of the model's message and the ID of the tool call, all of which LangGraph keeps when it runs the node again. A read tool runs directly. A guarded tool must not call `interrupt()`: the guard cannot tell whether it had acted, so the node raises an error that says so.
 
 The proxy passes the tool list through, hiding the idempotency key of `Keyed` tools, and guards each call to a tool named in the contracts file (see `examples/shop_contracts.toml`). A guarded call that the server's input schema rules out is not sent. An upstream error whose text starts with `rejected:` means nothing happened; any other error, or no answer within 30 seconds, is an unknown outcome. The proxy calls `recover()` when it starts.
 
@@ -410,6 +416,7 @@ S4 and S6 against S5 isolate the identity rule. S3 against S5 shows what the jou
 | Golden grid | the full scripted grid on development tasks and faults (about 2,000 runs); outcome counts are stored and CI fails if any change |
 | Import boundary | `core` imports only the standard library and itself; `sim` imports nothing from `core`, `agent` or `bench` |
 | MCP end to end | a naive MCP client against the shop refunds twice; through the proxy, once |
+| LangGraph | every way it runs a step again: a plain `ToolNode` refunds twice, the guarded node once |
 | Live check | `nottwice check-ollama` runs one task on a local model, by hand |
 
 ## 9. Model settings
@@ -452,6 +459,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D22 | Finished actions are replayed only within a named task ([ADR 0012](adr/0012-replay-only-within-a-named-task.md)) | one scope for every run turned a later, wanted action into a silent "done" | without a name, a restarted task can repeat what the agent was already told |
 | D23 | Identifying values match exactly unless the contract says otherwise ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)) | loose matching took two real things for one, so the second could be held back | a retry that rewrites a value is a new action |
 | D24 | An unread lookup reply is never taken for "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)) | another reply format counted as nothing found, and could be resent | a service the guard cannot read asks a person |
+| D25 | A call ID from the caller marks one call that is run again ([ADR 0015](adr/0015-a-call-id-marks-a-call-run-again.md)) | a framework re-ran a step and the refund was made twice | a caller that reuses an ID loses the second request |
 
 ## 11. Known limits
 
@@ -461,11 +469,12 @@ All model runs use local models through Ollama. No paid API is used.
 - In one study, duplicates were about two-thirds of harmful recoveries. The rest, such as wrong first-time writes and deletions, are out of scope (Trofimov and Novikov, 2026).
 - The shop is simulated. Its faults follow common failure types; they are not measured from a real system.
 - Only local models of 3 to 8 billion parameters are tested. Results may not hold for larger models; published work covers those.
+- MCP proxy: the protocol gives no call ID that survives a re-run, so a client framework that runs a step again makes a new request.
 - MCP proxy: if the MCP client gives up on a call while the proxy is still waiting, the client and the guard can disagree about what the model saw. The MCP protocol has no "definitely rejected" status, so the proxy relies on the `rejected:` convention.
 
 ## 12. Stack
 
-Python 3.11+ standard library for the guard, the lab, the experiments, the report and the inspector (SQLite, `tomllib`, `urllib` for Ollama). Optional: the official `mcp` package for the MCP proxy and shop. Development: uv, pytest, Hypothesis, ruff, mypy (strict), GitHub Actions.
+Python 3.11+ standard library for the guard, the lab, the experiments, the report and the inspector (SQLite, `tomllib`, `urllib` for Ollama). Optional: the official `mcp` package for the MCP proxy and shop, and `langgraph` for the LangGraph node. Development: uv, pytest, Hypothesis, ruff, mypy (strict), GitHub Actions.
 
 ## References
 

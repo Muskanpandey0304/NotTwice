@@ -18,3 +18,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0012](0012-replay-only-within-a-named-task.md) | Replay finished actions only within a named task (D22) | accepted |
 | [0013](0013-match-exactly-unless-the-contract-says-otherwise.md) | Match identifying values exactly unless the contract says otherwise (D23) | accepted |
 | [0014](0014-an-unread-lookup-reply-is-not-proof.md) | An unread lookup reply is never taken for "not found" (D24) | accepted |
+| [0015](0015-a-call-id-marks-a-call-run-again.md) | A call ID from the caller marks one call that is run again (D25) | accepted |

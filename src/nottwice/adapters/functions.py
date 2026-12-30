@@ -25,6 +25,7 @@ A tool signals what happened through how it returns:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import threading
 import types
@@ -104,6 +105,8 @@ class FunctionTransport:
     def __init__(self) -> None:
         self.functions: dict[str, Callable[..., Any]] = {}
         self.thread = threading.local()  # thread.loop: where `acall` wants async tools to run
+        # Exceptions a framework uses to steer itself. They are not a tool's failure.
+        self.passthrough: tuple[type[Exception], ...] = ()
 
     def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
         function = self.functions[tool]
@@ -113,6 +116,8 @@ class FunctionTransport:
             result = function(**args)
             if inspect.isawaitable(result):  # an async tool has done nothing yet
                 result = self._wait_for(result)
+        except self.passthrough:
+            raise
         except ToolRejected as error:
             return Reply("rejected", detail=str(error))
         except TimeoutError as error:
@@ -204,26 +209,46 @@ class GuardedTools:
         unresolved actions, instead of trusting the agent's own claim."""
         return self.guard.check_report(claimed)
 
-    def call(self, tool: str, args: Mapping[str, Any], turn: int | None = None) -> Receipt:
+    def call(
+        self,
+        tool: str,
+        args: Mapping[str, Any],
+        turn: int | None = None,
+        *,
+        call_id: str | None = None,
+    ) -> Receipt:
         """Call a guarded tool. Give the agent's turn number if you have one; calls in the
         same turn are never treated as retries of each other. An async tool gets a new event
-        loop each time here, so tools that share an async client need `acall`."""
+        loop each time here, so tools that share an async client need `acall`.
+
+        `call_id` is your framework's ID for this one tool call. With it, a step that the
+        framework runs again gets the answer it got before and nothing is sent twice. Never
+        give one ID to two requests, not even in a later run."""
         self._not_in_a_loop("call")
         with self._lock:
-            return self._call(tool, args, turn)
+            return self._call(tool, args, turn, call_id)
 
-    async def acall(self, tool: str, args: Mapping[str, Any], turn: int | None = None) -> Receipt:
+    async def acall(
+        self,
+        tool: str,
+        args: Mapping[str, Any],
+        turn: int | None = None,
+        *,
+        call_id: str | None = None,
+    ) -> Receipt:
         """`call`, for code that runs in an event loop. The guard works and waits in another
         thread (sync tools run there too), and async tools run on your loop. Cancelling stops
         your wait, not a request already sent: the guard finishes it, and the next identical
         call counts as a retry."""
-        return await self._in_worker(lambda: self._call(tool, args, turn))
+        return await self._in_worker(lambda: self._call(tool, args, turn, call_id))
 
-    def _call(self, tool: str, args: Mapping[str, Any], turn: int | None) -> Receipt:
+    def _call(
+        self, tool: str, args: Mapping[str, Any], turn: int | None, call_id: str | None
+    ) -> Receipt:
         if turn is None:
             self._turn += 1
             turn = self._turn
-        return self.guard.call(tool, args, turn)
+        return self.guard.call(tool, args, turn, call_id)
 
     def _not_in_a_loop(self, method: str) -> None:
         """An async tool needs the event loop, which this blocking method would hold up."""
@@ -246,7 +271,9 @@ class GuardedTools:
             finally:
                 self.transport.thread.loop = None
 
-        job = self._worker.submit(run)
+        # The caller's context goes with the work, as it would with asyncio.to_thread: tools
+        # may read what a framework keeps there.
+        job = self._worker.submit(contextvars.copy_context().run, run)
         try:
             return await asyncio.shield(asyncio.wrap_future(job))
         except asyncio.CancelledError:
