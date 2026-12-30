@@ -36,7 +36,7 @@ report = tools.report("done")  # what the agent claims when it finishes
 print(report.status, report.unresolved)  # needs_human while anything is open
 ```
 
-Tools may be `async def`. From async code, use `receipt = await tools.acall(...)` and `await tools.arecover()`: your tools run on your event loop, and the guard's waiting does not block it. Outside an event loop, `call` runs async tools too. Guarded calls take turns, one at a time, so calls from several threads or tasks are safe.
+Tools may be `async def`. From async code, use `receipt = await tools.acall(...)` and `await tools.arecover()`: your tools run on your event loop, and the guard's waiting does not block it. Outside an event loop, `call` runs async tools too. Calls for one action take turns, so two identical calls are never sent at once; calls for other actions run at the same time, from several threads or tasks. Your tools can therefore be called in parallel, for different actions.
 
 Several processes may share one journal file. An action one of them is still carrying out belongs to it: another process's `recover()` leaves it alone, and a call for it there is told to wait and sends nothing. Only what a process left when it ended is recovered. The journal keeps a lock file per process in a `.workers` folder beside it, so keep it on a local disk.
 
@@ -130,7 +130,6 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A lookup must return every matching item made since the request. The guard does not follow pages.
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
-- A listening proxy carries out one guarded call at a time, for all its clients together.
 - The proxy does not reconnect to a server reached by URL. If the server ends the HTTP session, for example by restarting, later calls fail as unclear outcomes, which the guard settles as each contract allows, until the proxy is started again.
 - LangChain's response cache hands out a reply again with the same message ID. If one thread gets the same cached reply twice, the two count as one call.
 - Behind the MCP proxy there is no call ID. A framework that runs a step again sends a new request, and after a successful first call it counts as a new one.

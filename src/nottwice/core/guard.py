@@ -29,6 +29,7 @@ from what that call already did, whatever the occurrence rule says.
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
@@ -105,7 +106,7 @@ class Guard:
         self.scope_is_one_task = scope_is_one_task
         self.model_key_param = model_key_param
         self.on_event = on_event
-        self._unkeyed_calls = 0
+        self._unkeyed_calls = itertools.count(1)  # next() is atomic, so threads may share it
 
     def guards(self, tool: str) -> bool:
         return tool in self.contracts
@@ -113,8 +114,20 @@ class Guard:
     # ---- public API ----------------------------------------------------------------------
 
     def call(
-        self, tool: str, args: Mapping[str, Any], turn: int = 0, call_id: str | None = None
+        self,
+        tool: str,
+        args: Mapping[str, Any],
+        turn: int = 0,
+        call_id: str | None = None,
+        caller_waiting: Callable[[], bool] | None = None,
     ) -> Receipt:
+        """Handle one call to a guarded tool. Calls for one action take turns; calls for other
+        actions go ahead meanwhile, from other threads.
+
+        `caller_waiting` is asked at the end, still in this action's turn: False means the
+        caller stopped waiting and will never see the receipt, so the action is not counted as
+        shown. Asking within the turn means a retry cannot slip in first and be taken for a
+        deliberate new request."""
         contract = self.contracts[tool]
         args = dict(args)
         model_key = None
@@ -132,7 +145,22 @@ class Guard:
         record_args(args)
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
+        with self.journal.holding(self.scope, identity):
+            return self._handle(
+                tool, args, contract, identity, label, turn, call_id, caller_waiting
+            )
 
+    def _handle(
+        self,
+        tool: str,
+        args: dict[str, Any],
+        contract: Contract,
+        identity: str,
+        label: str,
+        turn: int,
+        call_id: str | None,
+        caller_waiting: Callable[[], bool] | None,
+    ) -> Receipt:
         again = self._same_call(call_id, identity)
         target, decision = (again, "rerun") if again else self._match(identity, turn)
         if target is None:
@@ -182,7 +210,10 @@ class Guard:
             now=now,
         )
         receipt = make_receipt(action, decision, label, busy=self.journal.held_elsewhere(action))
-        self.journal.mark_shown(self.session, action.action_id, receipt.status, now)
+        if caller_waiting is None or caller_waiting():
+            self.journal.mark_shown(self.session, action.action_id, receipt.status, now)
+        else:
+            self.on_event("guard.receipt_lost", {"action_id": action.action_id})
         return receipt
 
     def recover(self) -> list[Action]:
@@ -190,21 +221,25 @@ class Guard:
         An action that a running worker is carrying out is left to it."""
         settled = []
         for found in self.journal.unfinished(self.scope):
-            action = self.journal.claim(found)
-            if action is None:
-                continue  # a running worker has it, or it moved on meanwhile
-            try:
-                if action.state != State.UNKNOWN:
-                    action = self._move(action, State.UNKNOWN, detail="interrupted by a crash")
-                contract = self.contracts.get(action.tool)
-                if contract is None:
-                    settled.append(self._move(action, State.ESCALATED, detail="no contract"))
-                    continue
-                settled.append(self._resolve(action, contract))
-            except Busy:
-                continue  # another worker took it over first
+            with self.journal.holding(self.scope, found.identity):
+                action = self.journal.claim(found)
+                if action is None:
+                    continue  # a running worker has it, or it moved on meanwhile
+                settled += self._recover_one(action)
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
+
+    def _recover_one(self, action: Action) -> list[Action]:
+        """Settle one action left unfinished; [] if another worker took it over first."""
+        try:
+            if action.state != State.UNKNOWN:
+                action = self._move(action, State.UNKNOWN, detail="interrupted by a crash")
+            contract = self.contracts.get(action.tool)
+            if contract is None:
+                return [self._move(action, State.ESCALATED, detail="no contract")]
+            return [self._resolve(action, contract)]
+        except Busy:
+            return []
 
     def receipt_lost(self, receipt: Receipt) -> None:
         """Say that the caller never got this receipt, for example because it stopped
@@ -266,8 +301,7 @@ class Guard:
             )
         if model_key is not None and str(model_key).strip():
             return identity_of(tool, {"request_id": model_key}, ["request_id"])
-        self._unkeyed_calls += 1
-        unique = f"{self.session}/{self._unkeyed_calls}"
+        unique = f"{self.session}/{next(self._unkeyed_calls)}"
         return identity_of(tool, {"unkeyed_call": unique}, ["unkeyed_call"])
 
     def _same_call(self, call_id: str | None, identity: str) -> Action | None:

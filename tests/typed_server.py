@@ -7,9 +7,9 @@ It writes one line to the log for each refund it makes, and never ignores a repe
 """
 
 import sys
-import time
 from pathlib import Path
 
+import anyio
 from mcp.server import MCPServer
 
 LOG = Path(sys.argv[1])
@@ -18,9 +18,9 @@ server = MCPServer("typed-shop")
 
 
 @server.tool()
-def refund(order_id: str, amount: int) -> dict[str, str]:
-    """Refund an order."""
-    time.sleep(DELAY)
+async def refund(order_id: str, amount: int) -> dict[str, str]:
+    """Refund an order. Takes DELAY seconds, during which other calls are served."""
+    await anyio.sleep(DELAY)
     with LOG.open("a") as handle:
         handle.write(f"{order_id} {amount}\n")
     return {"status": "refunded"}

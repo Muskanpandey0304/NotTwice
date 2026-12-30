@@ -20,3 +20,4 @@ All decisions are listed in [ARCHITECTURE.md, section 10](../ARCHITECTURE.md#10-
 | [0014](0014-an-unread-lookup-reply-is-not-proof.md) | An unread lookup reply is never taken for "not found" (D24) | accepted |
 | [0015](0015-a-call-id-marks-a-call-run-again.md) | A call ID from the caller marks one call that is run again (D25) | accepted |
 | [0016](0016-an-action-belongs-to-the-worker-carrying-it-out.md) | An action belongs to the worker carrying it out (D26) | accepted |
+| [0017](0017-calls-for-one-action-take-turns.md) | Calls for one action take turns, and calls for other actions run at the same time (D27) | accepted |

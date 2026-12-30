@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -279,3 +280,22 @@ def test_a_required_setting_left_out_is_named() -> None:
 def test_the_example_contracts_file_still_loads() -> None:
     contracts = load_contracts(ROOT / "examples" / "shop_contracts.toml")
     assert set(contracts) >= {"refund", "create_ticket", "send_sms", "set_address"}
+
+
+def test_the_proxy_carries_out_refunds_of_different_orders_at_the_same_time(
+    tmp_path: Path,
+) -> None:
+    params, log = _typed_proxy(tmp_path, delay=1.5)
+
+    async def client() -> float:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            started = time.monotonic()
+            async with anyio.create_task_group() as group:
+                for order in ("1042", "1043"):
+                    group.start_soon(session.call_tool, "refund", {"order_id": order, "amount": 10})
+            return time.monotonic() - started
+
+    took = anyio.run(client)
+    assert took < 2.7  # one after the other would take at least 3 seconds
+    assert sorted(log.read_text().splitlines()) == ["1042 10", "1043 10"]

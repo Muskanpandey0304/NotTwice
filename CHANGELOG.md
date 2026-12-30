@@ -6,6 +6,7 @@ Each release lists what changed for someone using NotTwice. The design decisions
 
 - **The MCP proxy reaches remote servers over Streamable HTTP.** `nottwice mcp-proxy --url https://.../mcp` puts the guard in front of a hosted MCP server, with `--header` for authentication; `${NAME}` in a header is read from the environment. `suggest-contracts` takes `--url` too.
 - **The MCP proxy can serve its clients over Streamable HTTP** with `--listen HOST:PORT`. Each client connection is its own agent session, sharing one journal. It listens only on this machine unless given a token (`--listen-token-env NAME`) that every request must carry.
+- **A slow call no longer holds up the others.** Calls for one action still take turns, but calls for other actions run at the same time, in `GuardedTools` (from threads, or `acall` from tasks) and in the MCP proxy, for all its clients. Your tools may therefore be called in parallel, for different actions. `GuardedTools(parallel=...)` sets how many `acall`s run at once (32).
 - **The demo shop serves over HTTP** with `nottwice mcp-shop --http HOST:PORT`.
 
 ## 0.1.0 (2026-12-30)

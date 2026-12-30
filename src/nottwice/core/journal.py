@@ -151,13 +151,15 @@ def _bind(conn: sqlite3.Connection, scope: str, call_id: str, action_id: str) ->
 
 
 class Journal:
-    """One connection. Each operation holds a lock, so several threads may read and write;
-    making a whole guarded call take its turn is the caller's job (GuardedTools and the MCP
-    proxy do). Several processes may share the file safely."""
+    """One connection. Each operation holds a lock, so several threads may read and write.
+    `holding` makes the calls for one action take turns, while calls for other actions go
+    ahead; every Guard on this Journal uses it. Several processes may share the file safely."""
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
         self._lock = threading.RLock()  # one thread on the connection at a time
+        self._turns_lock = threading.Lock()
+        self._turns: dict[tuple[str, str], list[Any]] = {}  # (scope, identity) -> [lock, users]
         self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
@@ -189,6 +191,24 @@ class Journal:
             self._presence = None
             if self.presence_path is not None:
                 self.presence_path.unlink(missing_ok=True)
+
+    @contextmanager
+    def holding(self, scope: str, identity: str) -> Iterator[None]:
+        """Wait until no other thread in this process is handling this action, and keep it
+        until the block ends. Its entry is dropped when nobody waits for it, so the table does
+        not grow with every action ever handled."""
+        key = (scope, identity)
+        with self._turns_lock:
+            entry = self._turns.setdefault(key, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._turns_lock:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del self._turns[key]
 
     def _hold_path(self, worker: str) -> Path:
         return Path(f"{self.path}.workers") / f"{worker}.lock"

@@ -39,7 +39,6 @@ import json
 import os
 import string
 import sys
-import threading
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -369,22 +368,36 @@ async def _main(
                 guards[connection] = new_guard()
             return guards[connection]
 
-        lock = threading.Lock()
         turns = itertools.count(1)
 
+        def client_waiting() -> bool:
+            """False once the client sent MCP's cancellation notice for this call."""
+            try:
+                anyio.from_thread.check_cancelled()
+            except BaseException:  # anyio's cancellation, raised in this worker thread
+                return False
+            return True
+
         def guarded(guard: Guard, name: str, args: dict[str, Any]) -> Receipt:
-            with lock:  # the journal is used by one call at a time
-                receipt = guard.call(name, args, next(turns))
-                try:
-                    anyio.from_thread.check_cancelled()
-                except BaseException:  # the client stopped waiting and will never see this
+            # Calls for other actions go ahead meanwhile. The guard asks whether the client
+            # still waits within this action's turn, so a retry cannot be counted as new.
+            answers: list[bool] = []
+
+            def waiting() -> bool:
+                answers.append(client_waiting())
+                return answers[-1]
+
+            receipt = guard.call(name, args, next(turns), caller_waiting=waiting)
+            try:
+                anyio.from_thread.check_cancelled()
+            except BaseException:  # it gave up just after the receipt was counted as shown
+                if answers and answers[-1]:
                     guard.receipt_lost(receipt)
-                    raise
-                return receipt
+                raise
+            return receipt
 
         def recover() -> None:
-            with lock:
-                new_guard().recover()
+            new_guard().recover()
 
         await anyio.to_thread.run_sync(recover)
 
