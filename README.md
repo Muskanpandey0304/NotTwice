@@ -241,6 +241,8 @@ print(report.status, report.unresolved)  # needs_human while anything is open
 
 Tools may be `async def`. From async code, use `receipt = await tools.acall(...)` and `await tools.arecover()`: your tools run on your event loop, and the guard's waiting does not block it. Outside an event loop, `call` runs async tools too. Guarded calls take turns, one at a time, so calls from several threads or tasks are safe.
 
+Several processes may share one journal file. An action one of them is still carrying out belongs to it: another process's `recover()` leaves it alone, and a call for it there is told to wait and sends nothing. Only what a process left when it ended is recovered. The journal keeps a lock file per process in a `.workers` folder beside it, so keep it on a local disk.
+
 A call with arguments the function cannot take, such as a name it does not have or a required one left out, is not made: the receipt says `not_done` and why, so the model can correct it.
 
 Arguments are recorded in the journal and sent from there, so they reach your tool as given, also on a resend after a crash: JSON values, and `Decimal`, `datetime`, `date`, `time`, `UUID`, `bytes`, tuples and sets. A call with any other kind of value raises `TypeError` before anything is sent.

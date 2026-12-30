@@ -10,6 +10,12 @@ Tables:
     call_ids the action that each caller-given call ID asked for, so that a call which is
              run again finds it.
 
+Each action records its owner: the worker (one Journal object) that last worked on it. A
+worker holds a lock on a file of its own (`<journal>.workers/<worker>.lock`) for as long as it
+is alive, and the operating system lets go of it when the process ends, however it ends. An
+unfinished action whose owner still holds its lock is being carried out, and no other worker
+may touch it; one whose owner has let go was left by a crash.
+
 Writes commit before the guard sends anything, and each commit is forced to disk, so
 neither a crash nor a power cut can lose an action that may have happened (as far as the
 disk keeps what it says it has written).
@@ -17,9 +23,12 @@ disk keeps what it says it has written).
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import sqlite3
 import threading
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -48,6 +57,7 @@ CREATE TABLE IF NOT EXISTS actions (
     turn          INTEGER NOT NULL,
     created_at    REAL NOT NULL,
     updated_at    REAL NOT NULL,
+    owner         TEXT,
     UNIQUE (scope, identity, occurrence)
 );
 CREATE TABLE IF NOT EXISTS shown (
@@ -96,6 +106,18 @@ class Action:
     turn: int
     created_at: float
     updated_at: float
+    owner: str | None = None  # the worker that last worked on it
+
+
+_WORKER = re.compile(r"[0-9a-f]{32}")
+
+
+class Busy(Exception):
+    """Another worker is carrying out this action, or changed it after it was read."""
+
+    def __init__(self, action_id: str, why: str) -> None:
+        super().__init__(f"{action_id}: {why}")
+        self.action_id = action_id
 
 
 def _row_to_action(row: sqlite3.Row) -> Action:
@@ -117,6 +139,7 @@ def _row_to_action(row: sqlite3.Row) -> Action:
         turn=row["turn"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        owner=row["owner"],
     )
 
 
@@ -145,9 +168,74 @@ class Journal:
             self._conn.execute("PRAGMA synchronous=FULL")
             self._conn.execute("PRAGMA fullfsync=ON")
         self._conn.executescript(_SCHEMA)
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(actions)")}
+        if "owner" not in columns:  # a journal from before owners: its actions have none
+            self._conn.execute("ALTER TABLE actions ADD COLUMN owner TEXT")
+        self.worker = uuid.uuid4().hex
+        self._presence: sqlite3.Connection | None = None
+        self.presence_path: Path | None = None
+        if self.path != ":memory:":
+            self.presence_path = self._hold_path(self.worker)
+            self.presence_path.parent.mkdir(exist_ok=True)
+            self._presence = sqlite3.connect(
+                self.presence_path, isolation_level=None, check_same_thread=False
+            )
+            self._presence.execute("BEGIN EXCLUSIVE")  # held until this worker ends
 
     def close(self) -> None:
         self._conn.close()
+        if self._presence is not None:
+            self._presence.close()
+            self._presence = None
+            if self.presence_path is not None:
+                self.presence_path.unlink(missing_ok=True)
+
+    def _hold_path(self, worker: str) -> Path:
+        return Path(f"{self.path}.workers") / f"{worker}.lock"
+
+    def alive(self, worker: str | None) -> bool:
+        """True if `worker` is another worker that is still running."""
+        if worker is None or worker == self.worker or self.path == ":memory:":
+            return worker == self.worker
+        if not _WORKER.fullmatch(worker):
+            return False
+        hold = self._hold_path(worker)
+        if not hold.exists():
+            return False
+        probe = sqlite3.connect(hold, isolation_level=None, timeout=0)
+        try:
+            probe.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError:
+            return True  # its owner still holds it
+        finally:
+            probe.close()
+        with contextlib.suppress(OSError):
+            hold.unlink()  # left behind by a worker that died
+        return False
+
+    def held_elsewhere(self, action: Action) -> bool:
+        """True if another worker that is still running is carrying out this action."""
+        if action.state not in UNFINISHED or action.owner == self.worker:
+            return False
+        return self.alive(action.owner)
+
+    def claim(self, action: Action) -> Action | None:
+        """Take over an unfinished action, as it was read, unless a running worker has it or
+        it has changed since. Returns it as it now is, or None."""
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT state, owner FROM actions WHERE action_id = ?", (action.action_id,)
+            ).fetchone()
+            if row is None or row["state"] != action.state.value:
+                return None
+            if row["owner"] != self.worker:
+                if self.alive(row["owner"]):
+                    return None
+                conn.execute(
+                    "UPDATE actions SET owner = ? WHERE action_id = ?",
+                    (self.worker, action.action_id),
+                )
+        return self.get(action.action_id)
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -187,8 +275,8 @@ class Journal:
             conn.execute(
                 "INSERT INTO actions (action_id, scope, tool, identity, occurrence, state, "
                 "idem_key, args, attempts, first_sent_at, last_sent_at, session, turn, "
-                "created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                "created_at, updated_at, owner) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     action_id,
                     scope,
@@ -204,6 +292,7 @@ class Journal:
                     turn,
                     now,
                     now,
+                    self.worker,
                 ),
             )
             if call_id is not None:
@@ -262,21 +351,31 @@ class Journal:
         detail: str | None = None,
         result: dict[str, Any] | None = None,
         sent: bool = False,
+        expect: State | None = None,
     ) -> Action:
-        """Move an action to a new state, checking the transition is allowed.
+        """Move an action to a new state, checking the transition is allowed, and make this
+        worker its owner.
 
         With sent=True the attempt counter and send times are updated too: this is the
-        commit that happens before a request leaves.
+        commit that happens before a request leaves. `expect` is the state the caller read:
+        if the action has moved on since, or a running worker is carrying it out, it raises
+        Busy and changes nothing.
         """
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT state, first_sent_at FROM actions WHERE action_id = ?", (action_id,)
+                "SELECT state, first_sent_at, owner FROM actions WHERE action_id = ?",
+                (action_id,),
             ).fetchone()
             if row is None:
                 raise KeyError(action_id)
-            check_transition(State(row["state"]), new)
-            sets = ["state = ?", "updated_at = ?"]
-            values: list[Any] = [new.value, now]
+            old = State(row["state"])
+            if expect is not None and old != expect:
+                raise Busy(action_id, f"it is {old.value} now, not {expect.value}")
+            if old in UNFINISHED and row["owner"] != self.worker and self.alive(row["owner"]):
+                raise Busy(action_id, "another worker is carrying it out")
+            check_transition(old, new)
+            sets = ["state = ?", "updated_at = ?", "owner = ?"]
+            values: list[Any] = [new.value, now, self.worker]
             if detail is not None:
                 sets.append("detail = ?")
                 values.append(detail)

@@ -90,10 +90,19 @@ _NOTES: dict[tuple[Decision, ReceiptStatus], str] = {
 }
 
 
-def make_receipt(action: Action, decision: Decision, label: str) -> Receipt:
+_BUSY = (
+    "Another worker is still carrying this out, so nothing was sent. Call again later to "
+    "learn how it ended."
+)
+
+
+def make_receipt(action: Action, decision: Decision, label: str, busy: bool = False) -> Receipt:
+    """`busy`: another worker that is still running is carrying out the action."""
     status = status_of(action.state)
     if status == "not_done":
         note = f"Not done: {action.detail or 'the request failed'}. Nothing happened."
+    elif busy and status == "needs_human":
+        note = _BUSY
     else:
         note = _NOTES[(decision, status)]
     return Receipt(

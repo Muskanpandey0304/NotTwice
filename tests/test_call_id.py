@@ -90,6 +90,7 @@ def test_a_call_that_died_while_sending_is_known_by_its_id(tmp_path: Path) -> No
     server.outcomes = ["crash"]  # the effect happens, then the process dies
     with pytest.raises(Crash):
         first.call("ticket", TICKET, call_id="m1/call_0")
+    first.journal.close()  # the process has died
     second, _, _ = make_guard(
         journal=Journal(path), session="s1", server=server, clock=clock, one_task=False
     )

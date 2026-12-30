@@ -165,11 +165,14 @@ The identity rules the lab compares (experiment B):
 
 ### 5.3 Journal and action states
 
-The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`: every commit is forced to disk before the guard goes on, so a power cut cannot lose the record of a request already sent. This costs a few milliseconds per guarded call. It has three tables:
+The journal is SQLite in WAL mode (write-ahead logging) with `synchronous=FULL`: every commit is forced to disk before the guard goes on, so a power cut cannot lose the record of a request already sent. This costs a few milliseconds per guarded call. It has four tables:
 
 - `actions`: one row per action identity and occurrence, with its state. `(scope, identity, occurrence)` is unique, so two workers can never create the same action twice; the loser of a race uses the winner's row.
 - `shown`: the last status each agent session was shown for each action. The occurrence rule reads this table.
 - `calls`: one row per tool call the guard received, and what it decided.
+- `call_ids`: the action each caller-given call ID asked for, so that a call run again finds it.
+
+Each action also records its owner, the worker (Journal object) that last changed it. A worker holds an exclusive lock on a file of its own beside the journal while it is open, and the operating system releases it when the process ends. An unfinished action whose owner still holds its lock is being carried out: `recover()` leaves it alone, and another worker that asks for it is told so and sends nothing. Every change of state checks that the action is still as the worker read it ([ADR 0016](adr/0016-an-action-belongs-to-the-worker-carrying-it-out.md)).
 
 The guard sends an action's arguments as the journal holds them, on the first try and on every resend, so they must come back exactly as given. JSON values are kept as they are, and Decimal, datetime, date, time, UUID, bytes, tuples, sets and dicts with keys that are not text are kept with a tag (`core/values.py`). Any other value is refused before anything is recorded or sent: kept as text, a resend would send something else.
 
@@ -462,6 +465,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D23 | Identifying values match exactly unless the contract says otherwise ([ADR 0013](adr/0013-match-exactly-unless-the-contract-says-otherwise.md)) | loose matching took two real things for one, so the second could be held back | a retry that rewrites a value is a new action |
 | D24 | An unread lookup reply is never taken for "not found" ([ADR 0014](adr/0014-an-unread-lookup-reply-is-not-proof.md)) | another reply format counted as nothing found, and could be resent | a service the guard cannot read asks a person |
 | D25 | A call ID from the caller marks one call that is run again ([ADR 0015](adr/0015-a-call-id-marks-a-call-run-again.md)) | a framework re-ran a step and the refund was made twice | a caller that reuses an ID loses the second request |
+| D26 | An action belongs to the worker carrying it out ([ADR 0016](adr/0016-an-action-belongs-to-the-worker-carrying-it-out.md)) | a second worker's `recover()` resent a call the first was still sending | a journal gets a `.workers` folder of lock files, and must be on a local disk |
 
 ## 11. Known limits
 

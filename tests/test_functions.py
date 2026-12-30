@@ -311,8 +311,10 @@ def test_arecover_settles_what_a_dead_run_left(tmp_path: Path) -> None:
 
         return tools
 
+    dead = shop()
     with pytest.raises(Died):
-        shop().call("refund", {"order_id": "1"})
+        dead.call("refund", {"order_id": "1"})
+    dead.guard.journal.close()  # the process has died
 
     async def main() -> None:
         tools = shop()

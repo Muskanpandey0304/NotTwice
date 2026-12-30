@@ -307,6 +307,7 @@ def test_recovery_settles_an_interrupted_action(
     server.outcomes = ["crash"]
     with pytest.raises(Crash):
         first.call(tool, args)
+    first.journal.close()  # the process has died
     second, _, _ = make_guard(journal=Journal(path), session="s1", server=server, clock=clock)
     settled = second.recover()
     assert [a.state for a in settled] == [expected]

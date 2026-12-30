@@ -37,7 +37,7 @@ from typing import Any, Literal, Protocol
 
 from .contracts import Blind, Contract, Keyed, Lookup, Natural
 from .identity import action_id_of, describe, identity_of
-from .journal import Action, Journal
+from .journal import Action, Busy, Journal
 from .lookup import Answer, at, moment, read_reply
 from .receipts import Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
@@ -150,13 +150,26 @@ class Guard:
             if call_id is not None:
                 self.journal.bind_call_id(self.scope, call_id, action.action_id)
             self._emit_decision(action, decision, turn)
-            if action.state == State.ESCALATED and isinstance(contract, Keyed | Natural):
-                # Resending is always safe here, so a repeated call earns a fresh try.
-                budget_start = action.attempts
-                action = self._resend(action, contract)
-                action = self._resolve(action, contract, budget_start)
-        if action.state in UNFINISHED:
-            action = self._resolve(action, contract)
+            try:
+                if action.state == State.ESCALATED and isinstance(contract, Keyed | Natural):
+                    # Resending is always safe here, so a repeated call earns a fresh try.
+                    budget_start = action.attempts
+                    action = self._resend(action, contract)
+                    action = self._resolve(action, contract, budget_start)
+                elif action.state in UNFINISHED:
+                    # Settle it only if no running worker is: then it was left by a crash.
+                    claimed = self.journal.claim(action)
+                    if claimed is None:  # held elsewhere, or it moved on: answer as it is now
+                        action = self.journal.get(action.action_id)
+                    else:
+                        action = self._resolve(claimed, contract)
+            except Busy:  # another worker took it first: answer with what it did
+                action = self.journal.get(action.action_id)
+        if action.state in UNFINISHED and not self.journal.held_elsewhere(action):
+            try:
+                action = self._resolve(action, contract)
+            except Busy:
+                action = self.journal.get(action.action_id)
 
         now = self.clock.now()
         self.journal.record_call(
@@ -168,21 +181,28 @@ class Guard:
             decision=decision,
             now=now,
         )
-        receipt = make_receipt(action, decision, label)
+        receipt = make_receipt(action, decision, label, busy=self.journal.held_elsewhere(action))
         self.journal.mark_shown(self.session, action.action_id, receipt.status, now)
         return receipt
 
     def recover(self) -> list[Action]:
-        """Settle every action an interrupted run left unfinished. Call before acting again."""
+        """Settle every action an interrupted run left unfinished. Call before acting again.
+        An action that a running worker is carrying out is left to it."""
         settled = []
-        for action in self.journal.unfinished(self.scope):
-            if action.state != State.UNKNOWN:
-                action = self._move(action, State.UNKNOWN, detail="interrupted by a crash")
-            contract = self.contracts.get(action.tool)
-            if contract is None:
-                settled.append(self._move(action, State.ESCALATED, detail="no contract"))
-                continue
-            settled.append(self._resolve(action, contract))
+        for found in self.journal.unfinished(self.scope):
+            action = self.journal.claim(found)
+            if action is None:
+                continue  # a running worker has it, or it moved on meanwhile
+            try:
+                if action.state != State.UNKNOWN:
+                    action = self._move(action, State.UNKNOWN, detail="interrupted by a crash")
+                contract = self.contracts.get(action.tool)
+                if contract is None:
+                    settled.append(self._move(action, State.ESCALATED, detail="no contract"))
+                    continue
+                settled.append(self._resolve(action, contract))
+            except Busy:
+                continue  # another worker took it over first
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
 
@@ -339,7 +359,13 @@ class Guard:
         sent: bool = False,
     ) -> Action:
         moved = self.journal.transition(
-            action.action_id, new, now=self.clock.now(), detail=detail, result=result, sent=sent
+            action.action_id,
+            new,
+            now=self.clock.now(),
+            detail=detail,
+            result=result,
+            sent=sent,
+            expect=action.state,
         )
         self.on_event(
             "guard.state",
