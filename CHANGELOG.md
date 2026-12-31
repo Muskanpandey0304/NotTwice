@@ -2,7 +2,7 @@
 
 Each release lists what changed for someone using NotTwice. The design decisions behind each change are in [docs/adr/](docs/adr/).
 
-## Unreleased
+## 0.2.0 (2026-12-31)
 
 **Read this first: tools may now be called in parallel.** Calls for different actions no longer wait for each other, in `GuardedTools` and in the MCP proxy. If a tool of yours is not safe to call from two threads at once, protect it with a lock of its own. Two identical calls are still never sent at the same time.
 
