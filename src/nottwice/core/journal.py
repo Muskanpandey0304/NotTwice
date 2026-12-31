@@ -9,6 +9,11 @@ Tables:
     calls    one row per tool call the guard received, and what it decided.
     call_ids the action that each caller-given call ID asked for, so that a call which is
              run again finds it.
+    pruned   for each action identity that `prune` deleted, the last occurrence it had, under
+             a hash, so a later action gets a new ID and key and not the deleted one's.
+
+A journal file is made readable by its owner only (where the system has such permissions):
+it holds every argument the guard sent, apart from those a contract redacts.
 
 Each action records its owner: the worker (one Journal object) that last worked on it. A
 worker holds a lock on a file of its own (`<journal>.workers/<worker>.lock`) for as long as it
@@ -24,7 +29,9 @@ disk keeps what it says it has written).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -77,6 +84,10 @@ CREATE TABLE IF NOT EXISTS calls (
     action_id TEXT NOT NULL,
     decision  TEXT NOT NULL,
     at        REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pruned (
+    key        TEXT PRIMARY KEY,
+    occurrence INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS call_ids (
     scope     TEXT NOT NULL,
@@ -159,6 +170,17 @@ def _row_to_action(row: sqlite3.Row) -> Action:
     )
 
 
+def _create_private(path: Path) -> None:
+    """Make an empty journal file that only its owner may read, unless there is one. SQLite
+    gives its -wal and -shm files the same permissions."""
+    with contextlib.suppress(FileExistsError):
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
+
+
+def _pruned_key(scope: str, identity: str) -> str:
+    return hashlib.sha256(f"{scope}\x1f{identity}".encode()).hexdigest()
+
+
 def _bind(conn: sqlite3.Connection, scope: str, call_id: str, action_id: str) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO call_ids (scope, call_id, action_id) VALUES (?, ?, ?)",
@@ -176,6 +198,8 @@ class Journal:
         self._lock = threading.RLock()  # one thread on the connection at a time
         self._turns_lock = threading.Lock()
         self._turns: dict[tuple[str, str], _Turn] = {}
+        if self.path != ":memory:":
+            _create_private(Path(self.path))
         self._conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
@@ -199,7 +223,7 @@ class Journal:
         self.presence_path: Path | None = None
         if self.path != ":memory:":
             self.presence_path = self._hold_path(self.worker)
-            self.presence_path.parent.mkdir(exist_ok=True)
+            self.presence_path.parent.mkdir(mode=0o700, exist_ok=True)
             self._presence = sqlite3.connect(
                 self.presence_path, isolation_level=None, check_same_thread=False
             )
@@ -384,6 +408,45 @@ class Journal:
             identity,
         )
         return [_row_to_action(row) for row in rows]
+
+    def next_occurrence(self, scope: str, identity: str) -> int:
+        """The occurrence a new action with this identity gets: after every one there was,
+        including those that were pruned."""
+        rows = self._rows(
+            "SELECT MAX(n) AS last FROM ("
+            "SELECT MAX(occurrence) AS n FROM actions WHERE scope = ? AND identity = ? "
+            "UNION ALL SELECT occurrence FROM pruned WHERE key = ?)",
+            scope,
+            identity,
+            _pruned_key(scope, identity),
+        )
+        return int(rows[0]["last"] or 0) + 1
+
+    def prune(self, before: float, *, dry_run: bool = False) -> int:
+        """Delete the actions that are done or failed and have not changed since `before`,
+        with what was recorded about them; return how many. Actions that are unfinished or
+        wait for a person are always kept. A deleted action is forgotten: a call that asks
+        for it again counts as new, so `before` must be older than any retry can be."""
+        old = "SELECT action_id FROM actions WHERE state IN (?, ?) AND updated_at < ?"
+        marks = (State.DONE.value, State.FAILED.value, before)
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT scope, identity, MAX(occurrence) AS last, COUNT(*) AS n FROM actions "
+                "WHERE state IN (?, ?) AND updated_at < ? GROUP BY scope, identity",
+                marks,
+            ).fetchall()
+            count = int(sum(row["n"] for row in rows))
+            if dry_run or not count:
+                return count
+            conn.executemany(
+                "INSERT INTO pruned (key, occurrence) VALUES (?, ?) ON CONFLICT (key) "
+                "DO UPDATE SET occurrence = MAX(occurrence, excluded.occurrence)",
+                [(_pruned_key(row["scope"], row["identity"]), row["last"]) for row in rows],
+            )
+            for table in ("shown", "calls", "call_ids"):
+                conn.execute(f"DELETE FROM {table} WHERE action_id IN ({old})", marks)
+            conn.execute(f"DELETE FROM actions WHERE action_id IN ({old})", marks)
+        return count
 
     def all(self, scope: str) -> list[Action]:
         rows = self._rows(

@@ -38,6 +38,12 @@ Every contract names the arguments that identify an action (`identify`). Their v
 match exactly, apart from spaces and the way a number is written. `numbers` names those of
 them that are quantities even when given as text ("10.00"), and `ignore_case` those where
 capitals do not matter (see identity.py).
+
+`redact` names arguments, such as a card number, that the journal must not keep. They are
+sent as given, but only this process remembers them, and only until the action is done or
+failed. An action that has to be sent again after they are gone (after a crash, say) goes
+to a person instead. They cannot identify an action or be used for a lookup, since both
+need values from the journal.
 """
 
 from __future__ import annotations
@@ -46,11 +52,20 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+REDACTED = "<redacted>"  # what the journal keeps in place of a redacted argument
+
 
 def _check_loose_fields(identify: tuple[str, ...], *loose: tuple[str, ...]) -> None:
     unknown = [name for names in loose for name in names if name not in identify]
     if unknown:
         raise ValueError(f"not in identify: {', '.join(unknown)}")
+
+
+def _check_redact(redact: tuple[str, ...], *needed: tuple[str, ...]) -> None:
+    """Refuse to hide an argument that the guard has to read back from the journal."""
+    kept = [name for name in redact if any(name in names for names in needed)]
+    if kept:
+        raise ValueError(f"cannot redact what identifies or looks up an action: {', '.join(kept)}")
 
 
 @dataclass(frozen=True)
@@ -61,11 +76,13 @@ class Keyed:
     backoff_seconds: float = 2.0
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
+    redact: tuple[str, ...] = ()
 
     kind = "keyed"
 
     def __post_init__(self) -> None:
         _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        _check_redact(self.redact, self.identify)
 
 
 @dataclass(frozen=True)
@@ -85,6 +102,7 @@ class Lookup:
     max_looks: int = 3
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
+    redact: tuple[str, ...] = ()
     items_field: str = "items"  # where the lookup reply has its list
     item_fields: Mapping[str, str] = field(default_factory=dict)  # argument -> name in an item
 
@@ -92,6 +110,7 @@ class Lookup:
 
     def __post_init__(self) -> None:
         _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        _check_redact(self.redact, self.identify, self.lookup_args)
         held = (*self.identify, self.ref_param)
         unknown = [name for name in self.item_fields if name not in held]
         if unknown:
@@ -116,11 +135,13 @@ class Blind:
     identify: tuple[str, ...]
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
+    redact: tuple[str, ...] = ()
 
     kind = "blind"
 
     def __post_init__(self) -> None:
         _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        _check_redact(self.redact, self.identify)
 
 
 @dataclass(frozen=True)
@@ -130,11 +151,13 @@ class Natural:
     backoff_seconds: float = 2.0
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
+    redact: tuple[str, ...] = ()
 
     kind = "natural"
 
     def __post_init__(self) -> None:
         _check_loose_fields(self.identify, self.numbers, self.ignore_case)
+        _check_redact(self.redact, self.identify)
 
 
 Contract = Keyed | Lookup | Blind | Natural

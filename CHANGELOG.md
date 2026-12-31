@@ -9,6 +9,9 @@ Each release lists what changed for someone using NotTwice. The design decisions
 - **The MCP proxy reaches remote servers over Streamable HTTP.** `nottwice mcp-proxy --url https://.../mcp` puts the guard in front of a hosted MCP server, with `--header` for authentication; `${NAME}` in a header is read from the environment. `suggest-contracts` takes `--url` too.
 - **The MCP proxy can serve its clients over Streamable HTTP** with `--listen HOST:PORT`. Each client connection is its own agent session, sharing one journal. It listens only on this machine unless given a token (`--listen-token-env NAME`) that every request must carry.
 - **A slow call no longer holds up the others.** Calls for one action still take turns, but calls for other actions run at the same time, in `GuardedTools` (from threads, or `acall` from tasks) and in the MCP proxy, for all its clients. Your tools may therefore be called in parallel, for different actions. `GuardedTools(parallel=...)` sets how many `acall`s run at once (32).
+- **Arguments can be kept out of the journal.** A contract's `redact` names arguments, such as a card number, that are sent but never written down. After a crash, an action that would have to be sent again without them goes to a person.
+- **`nottwice prune --older-than DAYS`** deletes actions that are done or failed and have not changed for that long. A later action never reuses a deleted one's key.
+- **A new journal file is readable only by its owner** on Linux and macOS.
 - **`GuardedTools` can be closed**, with `close()` or a `with` block, letting go of the journal, its lock file and its threads.
 - **The journal records its format.** An older journal is upgraded on opening; one written by a newer NotTwice is refused instead of misread.
 - **Tested on Python 3.11 to 3.14, and on Windows and macOS as well as Linux.**

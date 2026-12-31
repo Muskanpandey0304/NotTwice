@@ -401,6 +401,35 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _days(text: str) -> float:
+    try:
+        days = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of days: {text!r}") from None
+    if not days > 0:
+        raise argparse.ArgumentTypeError("must be more than 0 days")
+    return days
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    """Delete settled actions that have not changed for a while."""
+    from nottwice.core import Journal
+
+    if not Path(args.journal).is_file():
+        print(f"no journal at {args.journal}", file=sys.stderr)
+        return 2
+    journal = Journal(args.journal)
+    try:
+        count = journal.prune(time.time() - args.older_than * 86400, dry_run=args.dry_run)
+    finally:
+        journal.close()
+    if args.dry_run:
+        print(f"would delete {count} done or failed actions older than {args.older_than:g} days")
+    else:
+        print(f"deleted {count} done or failed actions older than {args.older_than:g} days")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nottwice", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -481,6 +510,19 @@ def build_parser() -> argparse.ArgumentParser:
     answer.add_argument("--not-done", dest="done", action="store_false", help="it did not")
     resolve.add_argument("--journal", default="nottwice.db")
     resolve.set_defaults(func=cmd_resolve)
+
+    prune = sub.add_parser(
+        "prune",
+        help="delete done or failed actions not changed for some days",
+        description="Delete the actions that are done or failed and have not changed for "
+        "--older-than days, with their records. Unfinished actions, and those waiting for a "
+        "person, are always kept. A deleted action is forgotten: an agent asking for it again "
+        "counts as a new request, so choose a time longer than any task runs or retries.",
+    )
+    prune.add_argument("--older-than", type=_days, required=True, metavar="DAYS")
+    prune.add_argument("--dry-run", action="store_true", help="only count them")
+    prune.add_argument("--journal", default="nottwice.db")
+    prune.set_defaults(func=cmd_prune)
 
     shop = sub.add_parser("mcp-shop", help="serve one task's shop as an MCP server (needs [mcp])")
     shop.add_argument("--task", default="refund-then-email")

@@ -54,6 +54,12 @@ When a `Lookup` tool finds nothing after an unclear outcome, the receipt is `nee
 
 A lookup should answer with a list under `items`, each with the identifying fields and a `created_at` time. Describe other shapes in the contract, for example `items_field="data.tickets"`, `time_field="createdAt"` or `item_fields={"customer_id": "owner.id"}`. Times may be seconds or milliseconds since 1970, or ISO 8601 text with a time zone. A reply the guard cannot read is never taken as "not found": a person decides.
 
+### Keep secrets out of the journal
+
+The journal keeps every argument it sends, so that it can send an action again after a crash. Name the arguments it must not keep in `redact`, for example `Keyed(identify=("order", "amount"), redact=("card",))`, or `redact = ["card"]` in a contracts file. They are sent as given, but only your program remembers them, and only until the action is done or failed; the journal shows `<redacted>`. If the action has to be sent again after they are gone, for example after a crash, a person is asked instead, unless the agent calls again with them. An argument in `identify` or `lookup_args` cannot be redacted, because the guard reads those back from the journal.
+
+A new journal file is readable only by the user who made it, on Linux and macOS. On Windows it gets the permissions of its folder.
+
 ### When it needs a person
 
 A `needs_human` action stays open until someone says what really happened:
@@ -64,6 +70,17 @@ uv run nottwice resolve <id> --done        # or --not-done
 ```
 
 From your code: `tools.unresolved()` and `tools.resolve(receipt.action_id, happened=True)`. After "done", the agent is told it was done and nothing is sent. After "not done", its next call sends it. Both commands work for the MCP proxy's journal too.
+
+### Keeping the journal small
+
+The journal keeps every action until you delete it. To delete those that are done or failed and have not changed for 30 days:
+
+```
+uv run nottwice prune --older-than 30 --journal nottwice.db --dry-run   # count them first
+uv run nottwice prune --older-than 30 --journal nottwice.db
+```
+
+Actions that are unfinished or wait for a person are always kept. A deleted action is forgotten: if an agent asks for it again, it is a new request and is carried out. So choose a time longer than any of your tasks runs or retries. A later action never gets a deleted one's key, so a server does not mistake it for the old request. It is safe to run while your program runs.
 
 ### Across runs
 

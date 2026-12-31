@@ -37,7 +37,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from .contracts import Blind, Contract, Keyed, Lookup, Natural
+from .contracts import REDACTED, Blind, Contract, Keyed, Lookup, Natural
 from .identity import action_id_of, describe, identity_of
 from .journal import Action, Busy, Journal
 from .lookup import Answer, at, moment, read_reply
@@ -144,6 +144,9 @@ class Guard:
         self.model_key_param = model_key_param
         self.on_event = on_event
         self._unkeyed_calls = itertools.count(1)  # next() is atomic, so threads may share it
+        # Redacted argument values, by action, while the action may still be sent. Only the
+        # thread whose turn it is touches an action's entry.
+        self._hidden: dict[str, dict[str, Any]] = {}
 
     def guards(self, tool: str) -> bool:
         return tool in self.contracts
@@ -173,13 +176,19 @@ class Guard:
             for name in (contract.ref_param, contract.expiry_param):
                 if name:
                     args.pop(name, None)
+        # Redacted arguments never reach the journal: it keeps a marker, and this guard the
+        # values, in memory, for as long as the action may still have to be sent.
+        hidden = {name: args[name] for name in contract.redact if name in args}
+        args.update(dict.fromkeys(hidden, REDACTED))
         # The journal must keep the arguments exactly, since it is what gets sent; one it
         # cannot keep stops the call here, before anything is recorded or sent.
         record_args(args)
         identity = self._identity(tool, args, contract, model_key)
         label = describe(tool, args, contract.identify)
         with self.journal.holding(self.scope, identity):
-            return self._handle(tool, args, contract, identity, label, turn, call_id, caller)
+            return self._handle(
+                tool, args, contract, identity, label, turn, call_id, caller, hidden
+            )
 
     def _handle(
         self,
@@ -191,11 +200,14 @@ class Guard:
         turn: int,
         call_id: str | None,
         caller: Caller | None,
+        hidden: dict[str, Any],
     ) -> Receipt:
         again = self._same_call(call_id, identity)
         target, decision = (again, "rerun") if again else self._match(identity, turn)
         if target is None:
             action, created = self._create(tool, identity, args, contract, turn, call_id)
+            if hidden:
+                self._hidden.setdefault(action.action_id, hidden)
             decision = "new" if created else self._kind(action)
             self._emit_decision(action, decision, turn)
             if created:
@@ -206,6 +218,8 @@ class Guard:
                 action = self._dispatch(action, contract)
         else:
             action = target
+            if hidden:  # values another process lost: this call's are the ones asked for now
+                self._hidden.setdefault(action.action_id, hidden)
             if call_id is not None:
                 self.journal.bind_call_id(self.scope, call_id, action.action_id)
             self._emit_decision(action, decision, turn)
@@ -229,6 +243,8 @@ class Guard:
                 action = self._resolve(action, contract)
             except Busy:
                 action = self.journal.get(action.action_id)
+        if action.state in (State.DONE, State.FAILED):  # it will never be sent again
+            self._hidden.pop(action.action_id, None)
 
         now = self.clock.now()
         self.journal.record_call(
@@ -258,6 +274,8 @@ class Guard:
                     continue  # a running worker has it, or it moved on meanwhile
                 if (done := self._recover_one(action)) is not None:
                     settled.append(done)
+                    if done.state in (State.DONE, State.FAILED):
+                        self._hidden.pop(done.action_id, None)
         self.on_event("guard.recovered", {"actions": [a.action_id for a in settled]})
         return settled
 
@@ -284,6 +302,7 @@ class Guard:
         journal checks and changes it in one transaction, a call working on it notices, and a
         person should not have to wait for a call to end, or block the one making it."""
         action = self.journal.resolve_by_person(action_id, happened, now=self.clock.now())
+        self._hidden.pop(action_id, None)
         self.on_event(
             "guard.state",
             {
@@ -380,8 +399,7 @@ class Guard:
         call_id: str | None,
     ) -> tuple[Action, bool]:
         """Commit a new occurrence as SENDING. Returns (action, created by this call)."""
-        existing = self.journal.find(self.scope, identity)
-        occurrence = max((a.occurrence for a in existing), default=0) + 1
+        occurrence = self.journal.next_occurrence(self.scope, identity)
         action_id = action_id_of(self.scope, identity, occurrence)
         try:
             action = self.journal.create(
@@ -447,9 +465,22 @@ class Guard:
         )
         return moved
 
+    def _sendable(self, action: Action, contract: Contract) -> dict[str, Any] | None:
+        """The arguments to send for this action, or None if a redacted one was lost."""
+        args = dict(action.args)
+        missing = [name for name in contract.redact if args.get(name) == REDACTED]
+        if missing:
+            hidden = self._hidden.get(action.action_id, {})
+            if any(name not in hidden for name in missing):
+                return None
+            args.update({name: hidden[name] for name in missing})
+        return args
+
     def _dispatch(self, action: Action, contract: Contract) -> Action:
         """Send an action already committed as SENDING, and record the result."""
-        args = dict(action.args)
+        args = self._sendable(action, contract)
+        if args is None:  # cannot happen right after _resend checked, or for a new action
+            return self._move(action, State.UNKNOWN, detail="redacted arguments are gone")
         if isinstance(contract, Keyed) and action.idem_key:
             args[contract.key_param] = action.idem_key
         if isinstance(contract, Lookup):
@@ -467,6 +498,15 @@ class Guard:
         return self._move(action, State.UNKNOWN, detail=f"{reply.status}: {reply.detail}")
 
     def _resend(self, action: Action, contract: Contract) -> Action:
+        if self._sendable(action, contract) is None:
+            # Sending it without them would be a different request; a person decides.
+            if action.state == State.ESCALATED:
+                return action
+            return self._move(
+                action,
+                State.ESCALATED,
+                detail="cannot send again: its redacted arguments were not kept",
+            )
         action = self._move(action, State.SENDING, sent=True, detail="retry")
         return self._dispatch(action, contract)
 
