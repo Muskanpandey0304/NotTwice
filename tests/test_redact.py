@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from nottwice.adapters.contracts_file import contract_from
-from nottwice.core import REDACTED, Guard, Journal, Keyed, Lookup, State
+from nottwice.core import REDACTED, Guard, Journal, Keyed, Lookup, Reply, State
+from nottwice.core.contracts import without
 
 from .fakes import Crash, FakeClock, FakeServer
 
@@ -105,3 +108,50 @@ def test_what_identifies_or_looks_up_an_action_cannot_be_redacted(make: object) 
 def test_a_contracts_file_can_redact() -> None:
     contract = contract_from("pay", {"kind": "keyed", "identify": ["order"], "redact": ["card"]})
     assert contract.redact == ("card",)
+
+
+# ---- fields of the reply ----------------------------------------------------------------
+
+
+class _PaysWithAToken:
+    """A payment service whose reply holds a secret."""
+
+    def send(self, tool: str, args: Mapping[str, Any]) -> Reply:
+        return Reply("ok", {"payment": "p1", "card": {"token": "tok_secret", "brand": "visa"}})
+
+
+def test_a_redacted_reply_field_is_shown_to_its_caller_but_not_kept(tmp_path: Path) -> None:
+    path = tmp_path / "j.db"
+    journal = Journal(path)
+    contracts = {"pay": Keyed(identify=("order",), redact_result=("card.token", "missing"))}
+
+    def guard(session: str) -> Guard:
+        return Guard(
+            journal=journal,
+            transport=_PaysWithAToken(),
+            contracts=contracts,
+            clock=FakeClock(),
+            scope="run1",
+            session=session,
+        )
+
+    first = guard("s0").call("pay", {"order": "7"})
+    assert first.result == {"payment": "p1", "card": {"token": "tok_secret", "brand": "visa"}}
+    replay = guard("s1").call("pay", {"order": "7"})  # answered from the journal
+    assert replay.decision == "replay"
+    assert replay.result == {"payment": "p1", "card": {"token": REDACTED, "brand": "visa"}}
+    journal.close()
+    for name in ("j.db", "j.db-wal"):
+        file = tmp_path / name
+        assert not file.exists() or b"tok_secret" not in file.read_bytes()
+
+
+def test_without_hides_names_and_paths() -> None:
+    data = {"a": 1, "b.c": 2, "d": {"e": 3, "f": 4}, "g": "text"}
+    assert without(data, ["a", "b.c", "d.e", "g.h", "x.y"]) == {
+        "a": REDACTED,
+        "b.c": REDACTED,
+        "d": {"e": REDACTED, "f": 4},
+        "g": "text",
+    }
+    assert data["d"] == {"e": 3, "f": 4}  # the original is left as it was

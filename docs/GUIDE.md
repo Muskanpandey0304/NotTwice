@@ -58,6 +58,8 @@ A lookup should answer with a list under `items`, each with the identifying fiel
 
 The journal keeps every argument it sends, so that it can send an action again after a crash. Name the arguments it must not keep in `redact`, for example `Keyed(identify=("order", "amount"), redact=("card",))`, or `redact = ["card"]` in a contracts file. They are sent as given, but only your program remembers them, and only until the action is done or failed; the journal shows `<redacted>`. If the action has to be sent again after they are gone, for example after a crash, a person is asked instead, unless the agent calls again with them. An argument in `identify` or `lookup_args` cannot be redacted, because the guard reads those back from the journal.
 
+A tool's reply is kept too, and given again to a retry. Name reply fields to keep out of the journal in `redact_result`, with a dot to go one level down: `redact_result=("card.token",)`. The call that got the reply sees them in its receipt; an answer given later from the journal shows `<redacted>` there.
+
 A new journal file is readable only by the user who made it, on Linux and macOS. On Windows it gets the permissions of its folder.
 
 ### When it needs a person
@@ -82,6 +84,21 @@ tools = GuardedTools("nottwice.db", on_needs_human=webhook(os.environ["ALERT_URL
 ```
 
 `webhook` posts the alert as JSON with a `text` field, which a Slack incoming webhook shows as the message. It sends in the background, and if it fails it logs a warning: the action is in the journal either way. Any function that takes an `Alert` works too; one that raises is reported as a `guard.alert_failed` event and does not stop the call. The MCP proxy takes `--alert-url URL`, with `${NAME}` read from the environment, and `--alert-header 'Name: value'`.
+
+### Logging
+
+`log_events()` turns the guard's events into Python log records, so they reach whatever your logging already sends to:
+
+```python
+import logging
+
+from nottwice.adapters.logs import log_events
+
+logging.basicConfig(level=logging.INFO)
+tools = GuardedTools("nottwice.db", on_event=log_events())
+```
+
+Every decision, unclear outcome and result is logged at INFO, and an action that needs a person at WARNING, as is an agent's final answer that the journal corrected. Each record carries the event's fields as attributes named `nottwice.event`, `nottwice.action_id` and so on, which a JSON formatter or OpenTelemetry's logging handler exports as they are. The MCP proxy logs to stderr with `--log info` (or `warning`, `debug`).
 
 ### Keeping the journal small
 

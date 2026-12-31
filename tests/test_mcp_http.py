@@ -182,6 +182,32 @@ def test_the_proxy_connects_again_after_the_server_restarts(tmp_path: Path) -> N
     assert order["order"]["refunded"] == "10.00"  # the new shop refunded once
 
 
+def test_the_proxy_can_log_what_the_guard_does(shop_url: str, tmp_path: Path) -> None:
+    proxy = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            *("-m", "nottwice.cli", "mcp-proxy", "--contracts", str(CONTRACTS)),
+            *("--journal", str(tmp_path / "journal.db"), "--url", shop_url, "--log", "info"),
+        ],
+    )
+    log = tmp_path / "proxy.log"
+
+    async def run() -> None:
+        with log.open("w") as errlog:
+            async with (
+                stdio_client(proxy, errlog=errlog) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                await session.call_tool("refund", REFUND)
+
+    anyio.run(run)
+    text = log.read_text()
+    assert "INFO nottwice: refund occurrence 1: new" in text
+    assert "-> unknown (timeout" in text or "-> unknown (error" in text  # the lost reply
+    assert "-> done" in text
+
+
 def test_contracts_can_be_drafted_from_a_server_by_url(shop_url: str, tmp_path: Path) -> None:
     out = tmp_path / "contracts.toml"
     assert main(["suggest-contracts", "--out", str(out), "--url", shop_url]) == 0

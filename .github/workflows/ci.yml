@@ -37,7 +37,17 @@ jobs:
       - name: Types
         run: uv run mypy
       - name: Tests (includes the golden scripted grid and the MCP proxy end to end)
+        if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11') }}
         run: uv run pytest
+      # Once, under coverage. It follows the proxy and the shop into their own processes,
+      # which it can on Linux, where a stopped server still saves what it ran.
+      - name: Tests, with coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        run: |
+          uv run coverage run -m pytest
+          uv run coverage combine
+          uv run coverage report --skip-covered --sort=cover
+          uv run coverage report --format=markdown --skip-covered >> "$GITHUB_STEP_SUMMARY"
       - name: Scripted grid report and run inspector (no model needed)
         run: |
           uv run nottwice grid --out ci-results

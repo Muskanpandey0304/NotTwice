@@ -11,6 +11,8 @@ Each release lists what changed for someone using NotTwice. The design decisions
 - **A slow call no longer holds up the others.** Calls for one action still take turns, but calls for other actions run at the same time, in `GuardedTools` (from threads, or `acall` from tasks) and in the MCP proxy, for all its clients. Your tools may therefore be called in parallel, for different actions. `GuardedTools(parallel=...)` sets how many `acall`s run at once (32).
 - **Arguments can be kept out of the journal.** A contract's `redact` names arguments, such as a card number, that are sent but never written down. After a crash, an action that would have to be sent again without them goes to a person.
 - **`nottwice prune --older-than DAYS`** deletes actions that are done or failed and have not changed for that long. A later action never reuses a deleted one's key.
+- **Reply fields can be kept out of the journal** with `redact_result`. The caller that got the reply still sees them in its receipt.
+- **The guard's events can go to Python logging** with `on_event=log_events()` from `nottwice.adapters.logs`, with each field as a `nottwice.*` attribute; the MCP proxy takes `--log LEVEL`.
 - **A new journal file is readable only by its owner** on Linux and macOS.
 - **A person can be told at once** when an action needs them: `GuardedTools(on_needs_human=...)`, or `webhook(url)` from `nottwice.adapters.alerts` to post a Slack-style message; the MCP proxy takes `--alert-url`.
 - **The MCP proxy connects again** when its server restarts or ends, instead of failing every later call. A call that fails is checked with a ping first, so one bad call does not cut off the others.

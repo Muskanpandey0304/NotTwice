@@ -157,13 +157,15 @@ class GuardedTools:
         clock: Clock | None = None,
         parallel: int = 32,
         on_needs_human: Callable[[Alert], None] | None = None,
+        on_event: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         """`task` names the task the calls belong to. Give it when a task can be restarted:
         the restarted task then does not repeat what it already did. Without it every run
         stands on its own, and only an action whose result never reached the agent counts as
         already asked for. `parallel`: how many `acall`s may be carried out at once.
         `on_needs_human`: told each time an action starts to wait for a person, for example
-        `nottwice.adapters.alerts.webhook(url)`."""
+        `nottwice.adapters.alerts.webhook(url)`. `on_event`: told of each decision and change
+        of state, for example `nottwice.adapters.logs.log_events()`."""
         self.transport = FunctionTransport()
         self.contracts: dict[str, Contract] = {}
         self.guard = Guard(
@@ -175,6 +177,7 @@ class GuardedTools:
             scope_is_one_task=task is not None,
             session=session or uuid.uuid4().hex,
             on_needs_human=on_needs_human,
+            on_event=on_event,
         )
         self._turns = itertools.count(1)  # next() is atomic, so threads may share it
         self._workers = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="nottwice")

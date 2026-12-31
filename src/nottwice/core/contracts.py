@@ -44,13 +44,18 @@ sent as given, but only this process remembers them, and only until the action i
 failed. An action that has to be sent again after they are gone (after a crash, say) goes
 to a person instead. They cannot identify an action or be used for a lookup, since both
 need values from the journal.
+
+`redact_result` names fields of the tool's reply (a dot goes one level down, as in
+"card.number") that the journal must not keep either. The call that got the reply sees
+them in its receipt; an answer given later from the journal, to a retry say, shows
+`<redacted>`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Any, Literal, cast
 
 REDACTED = "<redacted>"  # what the journal keeps in place of a redacted argument
 
@@ -77,6 +82,7 @@ class Keyed:
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
     redact: tuple[str, ...] = ()
+    redact_result: tuple[str, ...] = ()
 
     kind = "keyed"
 
@@ -103,6 +109,7 @@ class Lookup:
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
     redact: tuple[str, ...] = ()
+    redact_result: tuple[str, ...] = ()
     items_field: str = "items"  # where the lookup reply has its list
     item_fields: Mapping[str, str] = field(default_factory=dict)  # argument -> name in an item
 
@@ -136,6 +143,7 @@ class Blind:
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
     redact: tuple[str, ...] = ()
+    redact_result: tuple[str, ...] = ()
 
     kind = "blind"
 
@@ -152,6 +160,7 @@ class Natural:
     numbers: tuple[str, ...] = ()
     ignore_case: tuple[str, ...] = ()
     redact: tuple[str, ...] = ()
+    redact_result: tuple[str, ...] = ()
 
     kind = "natural"
 
@@ -161,6 +170,20 @@ class Natural:
 
 
 Contract = Keyed | Lookup | Blind | Natural
+
+
+def without(data: Mapping[str, Any], paths: Collection[str]) -> dict[str, Any]:
+    """A copy of `data` with the value at each of `paths` (a name, or a dotted path through
+    objects) replaced by REDACTED. A path that is not there is left out."""
+    copy = dict(data)
+    for path in paths:
+        if path in copy:
+            copy[path] = REDACTED
+            continue
+        head, dot, rest = path.partition(".")
+        if dot and isinstance(copy.get(head), Mapping):
+            copy[head] = without(cast(Mapping[str, Any], copy[head]), [rest])
+    return copy
 
 
 def with_numbers(contract: Contract, names: Collection[str]) -> Contract:

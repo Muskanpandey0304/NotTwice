@@ -421,12 +421,14 @@ def serve(
     task: str | None = None,
     listen: Listen | None = None,
     on_needs_human: Callable[[Alert], None] | None = None,
+    on_event: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> None:
     """`task` names the task this proxy serves, so that a restart of it does not repeat what it
     did. Without it, what an earlier run was told was done can be asked for again. `listen`:
     serve clients over HTTP there, instead of one client over stdio. `on_needs_human`: told
-    each time an action starts to wait for a person."""
-    anyio.run(_main, contracts_path, server, journal, task, listen, on_needs_human)
+    each time an action starts to wait for a person. `on_event`: told of each decision and
+    change of state."""
+    anyio.run(_main, contracts_path, server, journal, task, listen, on_needs_human, on_event)
 
 
 async def _main(
@@ -436,6 +438,7 @@ async def _main(
     task: str | None,
     listen: Listen | None,
     on_needs_human: Callable[[Alert], None] | None,
+    on_event: Callable[[str, dict[str, Any]], None] | None,
 ) -> None:
     contracts = load_contracts(contracts_path)
 
@@ -461,6 +464,7 @@ async def _main(
                 scope_is_one_task=task is not None,
                 session=uuid.uuid4().hex,
                 on_needs_human=on_needs_human,
+                on_event=on_event,
             )
 
         # Each client connection is one agent session, with a guard of its own.

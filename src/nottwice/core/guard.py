@@ -34,10 +34,10 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
-from .contracts import REDACTED, Blind, Contract, Keyed, Lookup, Natural
+from .contracts import REDACTED, Blind, Contract, Keyed, Lookup, Natural, without
 from .identity import action_id_of, describe, identity_of
 from .journal import Action, Busy, Journal
 from .lookup import Answer, at, moment, read_reply
@@ -131,7 +131,7 @@ class Guard:
         identity_mode: IdentityMode = "scoped",
         scope_is_one_task: bool = True,
         model_key_param: str = "request_id",
-        on_event: EventHook = _ignore,
+        on_event: EventHook | None = None,
         on_needs_human: Callable[[Alert], None] | None = None,
     ) -> None:
         self.journal = journal
@@ -143,7 +143,7 @@ class Guard:
         self.identity_mode = identity_mode
         self.scope_is_one_task = scope_is_one_task
         self.model_key_param = model_key_param
-        self.on_event = on_event
+        self.on_event = on_event or _ignore
         # Told each time an action starts to wait for a person. Called in the action's turn,
         # so it should return quickly; an error in it is reported as an event, not raised.
         self.on_needs_human = on_needs_human
@@ -151,6 +151,9 @@ class Guard:
         # Redacted argument values, by action, while the action may still be sent. Only the
         # thread whose turn it is touches an action's entry.
         self._hidden: dict[str, dict[str, Any]] = {}
+        # A reply with redacted fields, whole, by action, for the receipt of the call that got
+        # it. The same rule applies.
+        self._replies: dict[str, dict[str, Any]] = {}
 
     def guards(self, tool: str) -> bool:
         return tool in self.contracts
@@ -265,6 +268,9 @@ class Guard:
             now=now,
         )
         receipt = make_receipt(action, decision, label, busy=self.journal.held_elsewhere(action))
+        reply = self._replies.pop(action.action_id, None)
+        if reply is not None and receipt.status == "done":
+            receipt = replace(receipt, result=reply)  # this call got it: it may see all of it
         if caller is None:
             self.journal.mark_shown(self.session, action.action_id, receipt.status, now)
         elif not caller.deliver(self, receipt, now):
@@ -280,7 +286,9 @@ class Guard:
                 action = self.journal.claim(found)
                 if action is None:
                     continue  # a running worker has it, or it moved on meanwhile
-                if (done := self._recover_one(action)) is not None:
+                done = self._recover_one(action)
+                self._replies.pop(action.action_id, None)  # no caller to show it to
+                if done is not None:
                     settled.append(done)
                     if done.state in (State.DONE, State.FAILED):
                         self._hidden.pop(done.action_id, None)
@@ -520,10 +528,21 @@ class Guard:
                 args[contract.expiry_param] = sent + contract.expires_after
         reply = self.transport.send(action.tool, args)
         if reply.status == "ok":
-            return self._move(action, State.DONE, result=reply.payload, detail="")
+            return self._done(action, contract, reply.payload, detail="")
         if reply.status == "rejected":
             return self._move(action, State.FAILED, detail=reply.detail or "rejected")
         return self._move(action, State.UNKNOWN, detail=f"{reply.status}: {reply.detail}")
+
+    def _done(
+        self, action: Action, contract: Contract, result: dict[str, Any], detail: str
+    ) -> Action:
+        """Record the action as done, keeping out of the journal what the contract redacts."""
+        if not contract.redact_result:
+            return self._move(action, State.DONE, result=result, detail=detail)
+        self._replies[action.action_id] = result
+        return self._move(
+            action, State.DONE, result=without(result, contract.redact_result), detail=detail
+        )
 
     def _resend(self, action: Action, contract: Contract) -> Action:
         if self._sendable(action, contract) is None:
@@ -564,9 +583,7 @@ class Guard:
                         detail="the lookup cannot show that it is up to date",
                     )
                 if answer.verdict == "found":
-                    action = self._move(
-                        action, State.DONE, result=dict(answer.item), detail="found by lookup"
-                    )
+                    action = self._done(action, contract, dict(answer.item), "found by lookup")
                 elif not contract.may_resend:
                     return self._move(
                         action,

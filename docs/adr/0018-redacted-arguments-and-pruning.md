@@ -20,7 +20,7 @@ A new journal file is created readable by its owner only; SQLite gives its `-wal
 ## Consequences
 
 - Secrets named in `redact` never reach the disk. The price is that an action whose reply was lost cannot be resent after a crash without a person or a new call.
-- Replies (`result`) are still kept whole. A tool that returns secrets is not covered yet.
+- Replies are covered by `redact_result` (added later in 0.2.0): named reply fields are kept out of the journal, while the caller that got the reply still sees them.
 - A pruned action is forgotten: if an agent asks for it again, it is carried out again. The time given to `prune` must be longer than any task runs or retries.
 - The `pruned` table grows by one short row per pruned identity, holding no argument values.
 - File permissions apply to new journals on Linux and macOS. An existing file keeps its permissions; on Windows a file takes those of its folder.

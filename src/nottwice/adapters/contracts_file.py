@@ -29,6 +29,7 @@ identify = ["customer_id", "template"]
 # numbers = ["amount"]       # quantities even when given as text ("10.00")
 # ignore_case = ["template"]  # capitals do not matter
 # redact = ["card"]           # sent, but never written to the journal
+# redact_result = ["card.token"]  # a reply field the journal does not keep
 
 Every other setting of a contract can be given too, such as max_attempts, backoff_seconds,
 clock_skew_seconds or max_looks (see contracts.py). A key that is not a setting of the

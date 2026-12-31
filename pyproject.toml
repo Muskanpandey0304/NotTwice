@@ -52,6 +52,7 @@ Issues = "https://github.com/Muskanpandey0304/NotTwice/issues"
 
 [dependency-groups]
 dev = [
+    "coverage>=7.10",
     "hypothesis>=6.120",
     "mypy>=1.13",
     "pytest>=8.3",
@@ -77,3 +78,14 @@ files = ["src", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+
+[tool.coverage.run]
+source = ["nottwice"]
+branch = true
+# The MCP tests start the proxy and the shop as their own processes: measure those too.
+patch = ["subprocess"]
+# A server that a test stops with SIGTERM still saves what it ran (not on Windows).
+sigterm = true
+
+[tool.coverage.report]
+skip_empty = true

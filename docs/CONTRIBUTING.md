@@ -23,6 +23,14 @@ uv run mypy
 uv run pytest
 ```
 
+To see which lines the tests run, including those in the MCP proxy and shop, which the tests start as processes of their own (on Linux and macOS; on Windows those count as not run):
+
+```
+uv run coverage run -m pytest && uv run coverage combine && uv run coverage report
+```
+
+CI prints this report for every push, in the run's summary.
+
 `uv run nottwice grid` must give the same counts as before unless your change means to alter them. The golden test (`tests/golden/scripted_grid.json`) fails if any count changes, so say in the pull request why it changed.
 
 ## How changes are made here

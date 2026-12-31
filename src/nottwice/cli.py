@@ -352,6 +352,18 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2
+    on_event = None
+    if args.log:
+        import logging
+
+        from nottwice.adapters.logs import log_events
+
+        handler = logging.StreamHandler(sys.stderr)  # stdout may be the MCP connection
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logger = logging.getLogger("nottwice")  # only the guard's, not every library's
+        logger.addHandler(handler)
+        logger.setLevel(args.log.upper())
+        on_event = log_events(logger)
     serve(
         Path(args.contracts),
         server,
@@ -359,6 +371,7 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
         task=args.task,
         listen=listen,
         on_needs_human=alert,
+        on_event=on_event,
     )
     return 0
 
@@ -588,6 +601,11 @@ def build_parser() -> argparse.ArgumentParser:
     proxy.add_argument(
         "--task",
         help="the one task this proxy serves: a restart then does not repeat what it already did",
+    )
+    proxy.add_argument(
+        "--log",
+        choices=["warning", "info", "debug"],
+        help="write what the guard decides and does to stderr, from this level up",
     )
     proxy.add_argument(
         "--alert-url",
