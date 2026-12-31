@@ -470,6 +470,7 @@ All model runs use local models through Ollama. No paid API is used.
 | D26 | An action belongs to the worker carrying it out ([ADR 0016](adr/0016-an-action-belongs-to-the-worker-carrying-it-out.md)) | a second worker's `recover()` resent a call the first was still sending | a journal gets a `.workers` folder of lock files, and must be on a local disk |
 | D27 | Calls for one action take turns, and calls for other actions run at the same time ([ADR 0017](adr/0017-calls-for-one-action-take-turns.md)) | one slow call held up every other tool call, and every client of the proxy | tools may be called from several threads at once, for different actions |
 | D28 | Redacted arguments stay in memory, and pruning never reuses a key ([ADR 0018](adr/0018-redacted-arguments-and-pruning.md)) | secrets sat in a journal file that only grew | an action missing its redacted arguments after a crash goes to a person |
+| D29 | Tell a person at once, and let the proxy connect again ([ADR 0019](adr/0019-alerts-and-reconnecting.md)) | escalations waited unseen; a server restart stopped the proxy | an alert can be lost, the journal keeps the action; a reconnected server starts a new session |
 
 ## 11. Known limits
 

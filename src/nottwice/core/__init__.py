@@ -9,12 +9,13 @@ from .contracts import REDACTED, Blind, Contract, Keyed, Lookup, Natural
 from .guard import Caller, Clock, Guard, IdentityMode, Reply, SystemClock, Transport
 from .identity import canonical_value, identity_of
 from .journal import Action, Journal
-from .receipts import Receipt, Report
+from .receipts import Alert, Receipt, Report
 from .states import State
 
 __all__ = [
     "REDACTED",
     "Action",
+    "Alert",
     "Blind",
     "Caller",
     "Clock",

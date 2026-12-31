@@ -28,6 +28,11 @@ A client that stops waiting does not stop the guard: the request runs to its end
 the client never got the receipt, its next identical call is a retry. The proxy learns this
 from MCP's cancellation notice.
 
+If the server goes away (it restarts, or the program the proxy started ends), the proxy
+connects again, waiting longer between tries up to 30 seconds. A call that fails is first
+checked with a ping, so one bad call does not cut off the others. A guarded call made while
+the server cannot be reached is an unknown outcome, settled as the tool's contract allows.
+
 Needs the optional extra: pip install "nottwice[mcp]".
 """
 
@@ -41,7 +46,7 @@ import string
 import sys
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +62,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from nottwice.core import (
+    Alert,
     Caller,
     Contract,
     Guard,
@@ -176,6 +182,76 @@ async def connect(upstream: Upstream) -> AsyncIterator[ClientSession]:
             yield session
 
 
+class Unreachable(Exception):
+    """The server could not be reached, so nothing was sent to it."""
+
+
+class Link:
+    """The connection to the server, opened again whenever it breaks. It lives in one task
+    (`run`), since the MCP library's connections must be opened and closed by the same task;
+    calls from other tasks borrow its session."""
+
+    def __init__(
+        self,
+        upstream: Upstream,
+        opened: Callable[[ClientSession], Awaitable[None]] | None = None,
+        wait: float = 30.0,
+    ) -> None:
+        self.upstream = upstream
+        self.opened = opened  # run on each new session before it is used
+        self.wait = wait  # how long a call waits for the server to come back
+        self.session: ClientSession | None = None
+        self._up = anyio.Event()
+        self._broken = anyio.Event()
+
+    async def run(self, *, task_status: Any = anyio.TASK_STATUS_IGNORED) -> None:
+        """Keep a session open until cancelled. Fails if the first connection does."""
+        started, delay = False, 1.0
+        while True:
+            try:
+                async with connect(self.upstream) as session:
+                    if self.opened is not None:
+                        await self.opened(session)
+                    self._broken = anyio.Event()
+                    self.session = session
+                    self._up.set()
+                    if not started:
+                        started = True
+                        task_status.started()
+                    delay = 1.0
+                    await self._broken.wait()
+                    continue  # it answered no ping: connect again at once
+            except Exception as error:
+                if not started:
+                    raise
+                print(f"nottwice proxy: lost the server ({error})", file=sys.stderr, flush=True)
+            finally:
+                self.session = None
+                if self._up.is_set():
+                    self._up = anyio.Event()
+            await anyio.sleep(delay)
+            delay = min(delay * 2, 30.0)
+
+    async def current(self) -> ClientSession:
+        """The open session, after waiting up to `wait` seconds for one."""
+        with anyio.move_on_after(self.wait):
+            await self._up.wait()
+        if self.session is None:
+            raise Unreachable(f"the server did not answer within {self.wait:.0f} seconds")
+        return self.session
+
+    async def check(self, session: ClientSession) -> None:
+        """After a call on `session` failed: open a new one if it answers no ping."""
+        if session is not self.session:
+            return  # already being replaced
+        try:
+            with anyio.fail_after(5.0):
+                await session.send_ping()
+        except Exception:
+            if session is self.session:
+                self._broken.set()
+
+
 async def run_server(server: Server[Any], listen: Listen | None, name: str) -> None:
     """Serve one client over stdio, or, with `listen`, clients over Streamable HTTP. The
     sessions are stateful, so each client keeps one session for all its requests."""
@@ -251,8 +327,8 @@ def number_arguments(schema: Mapping[str, Any]) -> set[str]:
 class McpTransport:
     """Lets the (synchronous) guard call the upstream server from a worker thread."""
 
-    def __init__(self, session: ClientSession, timeout: float = 30.0) -> None:
-        self.session = session
+    def __init__(self, link: Link, timeout: float = 30.0) -> None:
+        self.link = link
         self.timeout = timeout
         self.schemas: dict[str, Mapping[str, Any]] = {}  # the upstream's input schemas
 
@@ -264,6 +340,8 @@ class McpTransport:
             return Reply("rejected", detail=refusal)
         try:
             result = anyio.from_thread.run(self._call, tool, dict(args))
+        except Unreachable as error:  # not sent; but an earlier try of it may have been
+            return Reply("error", detail=f"{error}, so nothing was sent this time")
         except TimeoutError:
             return Reply("timeout", detail=f"no answer within {self.timeout:.0f} seconds")
         except Exception as error:  # the call may or may not have reached the server
@@ -273,8 +351,14 @@ class McpTransport:
     async def _call(self, tool: str, args: dict[str, Any]) -> Any:
         # Shielded: a client that stops waiting must not cut off a request already on its
         # way, or the journal never learns what happened.
-        with anyio.CancelScope(shield=True), anyio.fail_after(self.timeout):
-            return await self.session.call_tool(tool, args)
+        with anyio.CancelScope(shield=True):
+            session = await self.link.current()
+            try:
+                with anyio.fail_after(self.timeout):
+                    return await session.call_tool(tool, args)
+            except Exception:
+                await self.link.check(session)
+                raise
 
 
 def as_offered(tools: Sequence[Any], contracts: Mapping[str, Contract]) -> list[Any]:
@@ -336,11 +420,13 @@ def serve(
     journal: Path,
     task: str | None = None,
     listen: Listen | None = None,
+    on_needs_human: Callable[[Alert], None] | None = None,
 ) -> None:
     """`task` names the task this proxy serves, so that a restart of it does not repeat what it
     did. Without it, what an earlier run was told was done can be asked for again. `listen`:
-    serve clients over HTTP there, instead of one client over stdio."""
-    anyio.run(_main, contracts_path, server, journal, task, listen)
+    serve clients over HTTP there, instead of one client over stdio. `on_needs_human`: told
+    each time an action starts to wait for a person."""
+    anyio.run(_main, contracts_path, server, journal, task, listen, on_needs_human)
 
 
 async def _main(
@@ -349,11 +435,17 @@ async def _main(
     journal_path: Path,
     task: str | None,
     listen: Listen | None,
+    on_needs_human: Callable[[Alert], None] | None,
 ) -> None:
     contracts = load_contracts(contracts_path)
-    async with connect(remote) as upstream:
-        transport = McpTransport(upstream)
-        transport.learn(await all_tools(upstream))
+
+    async def opened(session: ClientSession) -> None:
+        transport.learn(await all_tools(session))
+
+    link = Link(remote, opened)
+    transport = McpTransport(link)
+    async with anyio.create_task_group() as connection:
+        await connection.start(link.run)
         for name, schema in transport.schemas.items():
             if name in contracts:
                 contracts[name] = with_numbers(contracts[name], number_arguments(schema))
@@ -368,6 +460,7 @@ async def _main(
                 scope="mcp" if task is None else task,
                 scope_is_one_task=task is not None,
                 session=uuid.uuid4().hex,
+                on_needs_human=on_needs_human,
             )
 
         # Each client connection is one agent session, with a guard of its own.
@@ -397,8 +490,17 @@ async def _main(
 
         await anyio.to_thread.run_sync(recover)
 
+        async def passing(call: Callable[[ClientSession], Awaitable[Any]]) -> Any:
+            """`call` made on the server's session, which is checked if the call fails."""
+            session = await link.current()
+            try:
+                return await call(session)
+            except Exception:
+                await link.check(session)
+                raise
+
         async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
-            listed = await upstream.list_tools(params=params)
+            listed = await passing(lambda session: session.list_tools(params=params))
             transport.learn(listed.tools)
             return types.ListToolsResult(
                 tools=as_offered(listed.tools, contracts), next_cursor=listed.next_cursor
@@ -407,7 +509,7 @@ async def _main(
         async def call_tool(ctx: Any, params: Any) -> Any:
             name, args = params.name, dict(params.arguments or {})
             if name not in contracts:
-                return await upstream.call_tool(name, args)
+                return await passing(lambda session: session.call_tool(name, args))
             caller = Caller(still_waiting=client_waiting)
             try:
                 receipt = await anyio.to_thread.run_sync(
@@ -424,3 +526,5 @@ async def _main(
         # A client's retry must reach the guard session that saw its call: run_server keeps
         # one session per client.
         await run_server(server, listen, "nottwice proxy")
+        journal.close()
+        connection.cancel_scope.cancel()

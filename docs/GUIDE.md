@@ -71,6 +71,18 @@ uv run nottwice resolve <id> --done        # or --not-done
 
 From your code: `tools.unresolved()` and `tools.resolve(receipt.action_id, happened=True)`. After "done", the agent is told it was done and nothing is sent. After "not done", its next call sends it. Both commands work for the MCP proxy's journal too.
 
+To be told straight away, give a hook. It is called once each time an action starts to wait for a person, with an `Alert` that names the action by its identifying arguments only, says why, and gives the `resolve` command:
+
+```python
+import os
+
+from nottwice.adapters.alerts import webhook
+
+tools = GuardedTools("nottwice.db", on_needs_human=webhook(os.environ["ALERT_URL"]))
+```
+
+`webhook` posts the alert as JSON with a `text` field, which a Slack incoming webhook shows as the message. It sends in the background, and if it fails it logs a warning: the action is in the journal either way. Any function that takes an `Alert` works too; one that raises is reported as a `guard.alert_failed` event and does not stop the call. The MCP proxy takes `--alert-url URL`, with `${NAME}` read from the environment, and `--alert-header 'Name: value'`.
+
 ### Keeping the journal small
 
 The journal keeps every action until you delete it. To delete those that are done or failed and have not changed for 30 days:
@@ -128,6 +140,8 @@ uv run nottwice mcp-proxy --contracts contracts.toml --listen 127.0.0.1:8800 -- 
 
 The client then connects to `http://127.0.0.1:8800/mcp`. Each client connection is its own agent session, and all of them share one journal, so a client's retry is recognised while another client's own request is carried out. Anyone who can reach the port can call the server's tools with the proxy's access to them, so the proxy listens beyond this machine only with a token: `--listen 0.0.0.0:8800 --listen-token-env PROXY_TOKEN` makes every request carry `Authorization: Bearer <the value of PROXY_TOKEN>`. Use HTTPS in front of it (a reverse proxy) if the token crosses a network.
 
+If the server goes away, because it restarts or the program the proxy started ends, the proxy connects to it again, and keeps trying, waiting up to 30 seconds between tries. A guarded call that fails meanwhile is an unclear outcome, settled as its contract allows: a Keyed call is resent with its key once the server is back.
+
 A proxy started for one task can name it with `--task`. A call that the server's input schema rules out, such as one with a required argument left out, is not sent either.
 
 To start a contracts file for a server you have not described yet:
@@ -149,7 +163,7 @@ It reads the server's tool list and calls no tool. Every tool that may change so
 - A lookup must return every matching item made since the request. The guard does not follow pages.
 - A model can report "done" when a receipt said `needs_human`. `report()` corrects the status, but not the model's summary text, and it cannot catch a wrong action the model chose to make. `report()` covers everything recorded under the same task name; without a name, that includes what earlier runs left unresolved. Behind the MCP proxy the check is not applied, because the client's final answer never passes through it.
 - The proxy passes on a server's tools only, not its resources or prompts.
-- The proxy does not reconnect to a server reached by URL. If the server ends the HTTP session, for example by restarting, later calls fail as unclear outcomes, which the guard settles as each contract allows, until the proxy is started again.
+- When the proxy connects to a server again, it does not start a new session with each client. A server that keeps state per session starts afresh, and the client is not told.
 - LangChain's response cache hands out a reply again with the same message ID. If one thread gets the same cached reply twice, the two count as one call.
 - Behind the MCP proxy there is no call ID. A framework that runs a step again sends a new request, and after a successful first call it counts as a new one.
 - The proxy learns that a client stopped waiting from MCP's cancellation notice. A client that gives up without sending one, then calls again, gets a second action.

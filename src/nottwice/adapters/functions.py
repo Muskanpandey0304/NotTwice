@@ -40,6 +40,7 @@ from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from nottwice.core import (
     Action,
+    Alert,
     Caller,
     Clock,
     Contract,
@@ -155,11 +156,14 @@ class GuardedTools:
         session: str | None = None,
         clock: Clock | None = None,
         parallel: int = 32,
+        on_needs_human: Callable[[Alert], None] | None = None,
     ) -> None:
         """`task` names the task the calls belong to. Give it when a task can be restarted:
         the restarted task then does not repeat what it already did. Without it every run
         stands on its own, and only an action whose result never reached the agent counts as
-        already asked for. `parallel`: how many `acall`s may be carried out at once."""
+        already asked for. `parallel`: how many `acall`s may be carried out at once.
+        `on_needs_human`: told each time an action starts to wait for a person, for example
+        `nottwice.adapters.alerts.webhook(url)`."""
         self.transport = FunctionTransport()
         self.contracts: dict[str, Contract] = {}
         self.guard = Guard(
@@ -170,6 +174,7 @@ class GuardedTools:
             scope="default" if task is None else task,
             scope_is_one_task=task is not None,
             session=session or uuid.uuid4().hex,
+            on_needs_human=on_needs_human,
         )
         self._turns = itertools.count(1)  # next() is atomic, so threads may share it
         self._workers = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="nottwice")

@@ -41,7 +41,7 @@ from .contracts import REDACTED, Blind, Contract, Keyed, Lookup, Natural
 from .identity import action_id_of, describe, identity_of
 from .journal import Action, Busy, Journal
 from .lookup import Answer, at, moment, read_reply
-from .receipts import Decision, Receipt, Report, make_receipt
+from .receipts import Alert, Decision, Receipt, Report, make_receipt
 from .states import UNFINISHED, State
 from .values import record_args
 
@@ -132,6 +132,7 @@ class Guard:
         scope_is_one_task: bool = True,
         model_key_param: str = "request_id",
         on_event: EventHook = _ignore,
+        on_needs_human: Callable[[Alert], None] | None = None,
     ) -> None:
         self.journal = journal
         self.transport = transport
@@ -143,6 +144,9 @@ class Guard:
         self.scope_is_one_task = scope_is_one_task
         self.model_key_param = model_key_param
         self.on_event = on_event
+        # Told each time an action starts to wait for a person. Called in the action's turn,
+        # so it should return quickly; an error in it is reported as an event, not raised.
+        self.on_needs_human = on_needs_human
         self._unkeyed_calls = itertools.count(1)  # next() is atomic, so threads may share it
         # Redacted argument values, by action, while the action may still be sent. Only the
         # thread whose turn it is touches an action's entry.
@@ -234,7 +238,11 @@ class Guard:
                     claimed = self.journal.claim(action)
                     if claimed is None:  # held elsewhere, or it moved on: answer as it is now
                         action = self.journal.get(action.action_id)
-                    else:
+                    else:  # nobody is sending it, so settle it as recover() would
+                        if claimed.state != State.UNKNOWN:
+                            claimed = self._move(
+                                claimed, State.UNKNOWN, detail="interrupted by a crash"
+                            )
                         action = self._resolve(claimed, contract)
             except Busy:  # another worker took it first: answer with what it did
                 action = self.journal.get(action.action_id)
@@ -463,7 +471,27 @@ class Guard:
                 "attempt": moved.attempts,
             },
         )
+        if new == State.ESCALATED and self.on_needs_human is not None:
+            self._alert(moved, self.on_needs_human)
         return moved
+
+    def _alert(self, action: Action, notify: Callable[[Alert], None]) -> None:
+        contract = self.contracts.get(action.tool)
+        identify = contract.identify if contract else ()
+        alert = Alert(
+            action_id=action.action_id,
+            action=describe(action.tool, action.args, identify),
+            why=action.detail,
+            task=action.scope,
+            at=action.updated_at,
+        )
+        try:
+            notify(alert)
+        except Exception as error:  # telling someone must never break the guard
+            self.on_event(
+                "guard.alert_failed",
+                {"action_id": action.action_id, "error": f"{type(error).__name__}: {error}"},
+            )
 
     def _sendable(self, action: Action, contract: Contract) -> dict[str, Any] | None:
         """The arguments to send for this action, or None if a redacted one was lost."""

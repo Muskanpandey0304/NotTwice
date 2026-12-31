@@ -318,6 +318,27 @@ def test_recovery_settles_an_interrupted_action(
     assert len(server.effects) == 1
 
 
+@pytest.mark.parametrize(
+    ("tool", "args", "expected"),
+    [("pay", PAY, "done"), ("sms", SMS, "needs_human")],
+)
+def test_a_retry_after_a_crash_settles_it_without_recover(
+    tmp_path: Path, tool: str, args: dict[str, Any], expected: str
+) -> None:
+    path = tmp_path / "journal.db"
+    first, server, clock = make_guard(journal=Journal(path), session="s0")
+    server.outcomes = ["crash"]
+    with pytest.raises(Crash):
+        first.call(tool, args)
+    first.journal.close()  # the process has died, and nobody calls recover()
+    second, _, _ = make_guard(journal=Journal(path), session="s0", server=server, clock=clock)
+    receipt = second.call(tool, args, turn=1)
+    assert (receipt.decision, receipt.status) == ("retry", expected)
+    assert len(server.effects) == 1  # a Keyed one is resent with its key; a Blind one is not
+    (action,) = second.actions()
+    assert action.state == (State.DONE if expected == "done" else State.ESCALATED)
+
+
 def test_the_journal_survives_reopening(tmp_path: Path) -> None:
     path = tmp_path / "journal.db"
     guard, _, _ = make_guard(journal=Journal(path))

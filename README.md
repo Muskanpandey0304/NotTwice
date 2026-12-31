@@ -14,6 +14,7 @@ An agent asks a tool to refund an order, and the call times out. The refund may 
 - **Drop-in:** wrap your Python functions, replace LangGraph's `ToolNode`, or put it in front of any MCP server with no change to the client or the server.
 - **No dependencies:** the guard is standard-library Python, with a SQLite journal that survives crashes.
 - **Tells a retry from a wanted repeat:** "retry after a timeout" is caught, while "give two credits of 10" still gives two.
+- **Asks a person when it cannot tell,** and can alert them in Slack or any webhook. Secrets such as card numbers can be kept out of the journal, and old records pruned.
 - **Measured, not just claimed:** tested on a local 7B model over 950 runs planned in advance, with the failures reported too.
 
 ## See it

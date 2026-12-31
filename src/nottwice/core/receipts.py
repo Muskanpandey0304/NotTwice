@@ -35,6 +35,32 @@ class Receipt:
 
 
 @dataclass(frozen=True)
+class Alert:
+    """An action that has started to wait for a person, for `Guard(on_needs_human=...)`.
+    It names the action by its identifying arguments only, so it carries no other argument
+    of the call."""
+
+    action_id: str
+    action: str  # for example refund(order_id=1042, amount=10)
+    why: str
+    task: str
+    at: float  # seconds since 1970
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action_id": self.action_id,
+            "action": self.action,
+            "why": self.why,
+            "task": self.task,
+            "at": self.at,
+            "text": (
+                f"NotTwice: {self.action} needs a person ({self.why}). Check what happened, "
+                f"then: nottwice resolve {self.action_id} --done (or --not-done)"
+            ),
+        }
+
+
+@dataclass(frozen=True)
 class Report:
     """A task's final status, checked against the journal.
 

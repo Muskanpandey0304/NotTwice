@@ -10,7 +10,7 @@ import os
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -314,6 +314,22 @@ def cmd_suggest_contracts(args: argparse.Namespace) -> int:
     return 0
 
 
+def _alert_hook(args: argparse.Namespace) -> Callable[[Any], None] | None:
+    """The webhook that --alert-url names, or None. ValueError says what is wrong."""
+    from nottwice.adapters.alerts import from_environment, webhook
+    from nottwice.adapters.mcp_proxy import header
+
+    if not args.alert_url:
+        if args.alert_header:
+            raise ValueError("--alert-header needs --alert-url")
+        return None
+    try:
+        url = from_environment(args.alert_url, os.environ)
+        return webhook(url, dict(header(text) for text in args.alert_header))
+    except ValueError as error:
+        raise ValueError(f"--alert-url: {error}") from None
+
+
 def cmd_mcp_proxy(args: argparse.Namespace) -> int:
     from nottwice.adapters.mcp_proxy import Listen, serve
 
@@ -331,7 +347,19 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
         hint = " (--listen-token-env NAME)" if "token" in str(error) else ""
         print(f"--listen: {error}{hint}", file=sys.stderr)
         return 2
-    serve(Path(args.contracts), server, journal=Path(args.journal), task=args.task, listen=listen)
+    try:
+        alert = _alert_hook(args)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    serve(
+        Path(args.contracts),
+        server,
+        journal=Path(args.journal),
+        task=args.task,
+        listen=listen,
+        on_needs_human=alert,
+    )
     return 0
 
 
@@ -560,6 +588,19 @@ def build_parser() -> argparse.ArgumentParser:
     proxy.add_argument(
         "--task",
         help="the one task this proxy serves: a restart then does not repeat what it already did",
+    )
+    proxy.add_argument(
+        "--alert-url",
+        metavar="URL",
+        help="post each action that starts to wait for a person here, as JSON with a 'text' "
+        "field (a Slack-style webhook); ${VAR} reads an environment variable",
+    )
+    proxy.add_argument(
+        "--alert-header",
+        action="append",
+        default=[],
+        metavar="'NAME: VALUE'",
+        help="a header to send with each alert; ${VAR} reads an environment variable",
     )
     proxy.add_argument(
         "command", nargs=argparse.REMAINDER, help="-- <command that starts the server>, if no --url"

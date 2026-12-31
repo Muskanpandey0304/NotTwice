@@ -42,26 +42,38 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-@contextmanager
-def _listening(command: list[str], port: int, env: dict[str, str] | None = None) -> Iterator[str]:
-    """Run `command` until it accepts connections on `port`; yield its MCP URL."""
+def _start(
+    command: list[str], port: int, env: dict[str, str] | None = None
+) -> subprocess.Popen[bytes]:
+    """Run `command` until it accepts connections on `port`."""
     process = subprocess.Popen(
         command, stderr=subprocess.DEVNULL, env={**os.environ, **(env or {})}
     )
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return process
+        except OSError:
+            if process.poll() is not None or time.monotonic() > deadline:
+                process.kill()
+                raise RuntimeError(f"{command[3]} did not start") from None
+            time.sleep(0.2)
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    process.terminate()
+    process.wait(timeout=10)
+
+
+@contextmanager
+def _listening(command: list[str], port: int, env: dict[str, str] | None = None) -> Iterator[str]:
+    """Run `command` while it accepts connections on `port`; yield its MCP URL."""
+    process = _start(command, port, env)
     try:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            except OSError:
-                if process.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(f"{command[3]} did not start") from None
-                time.sleep(0.2)
         yield f"http://127.0.0.1:{port}/mcp"
     finally:
-        process.terminate()
-        process.wait(timeout=10)
+        _stop(process)
 
 
 @pytest.fixture
@@ -134,6 +146,40 @@ def test_through_the_proxy_by_url_the_refund_happens_once(shop_url: str, tmp_pat
     assert json.loads(result["first"])["status"] == "done"
     assert result["refunded"] == "10.00"
     assert "idempotency_key" not in result["refund_args"]  # the guard owns keys
+
+
+def test_the_proxy_connects_again_after_the_server_restarts(tmp_path: Path) -> None:
+    port = _free_port()
+    shop = [*SHOP, "--http", f"127.0.0.1:{port}"]
+    proxy = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            *("-m", "nottwice.cli", "mcp-proxy", "--contracts", str(CONTRACTS)),
+            *("--journal", str(tmp_path / "journal.db")),
+            *("--url", f"http://127.0.0.1:{port}/mcp"),
+        ],
+    )
+    processes = [_start(shop, port)]
+
+    async def run() -> list[Any]:
+        async with stdio_client(proxy) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            first = json.loads(_text(await session.call_tool("refund", REFUND)))
+            _stop(processes[0])  # the shop restarts, and forgets the proxy's HTTP session
+            processes.append(_start(shop, port))
+            # A guarded call: its first try fails on the old session, and after connecting
+            # again the guard resends it with the same key.
+            second = json.loads(_text(await session.call_tool("refund", REFUND)))
+            order = await session.call_tool("get_order", {"order_id": "1042"})  # passes through
+            return [first, second, json.loads(_text(order))]
+
+    try:
+        first, second, order = anyio.run(run)
+    finally:
+        _stop(processes[-1])
+    assert first["status"] == "done"
+    assert (second["status"], second["occurrence"]) == ("done", 2)
+    assert order["order"]["refunded"] == "10.00"  # the new shop refunded once
 
 
 def test_contracts_can_be_drafted_from_a_server_by_url(shop_url: str, tmp_path: Path) -> None:

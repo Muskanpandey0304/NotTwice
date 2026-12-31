@@ -12,6 +12,9 @@ Each release lists what changed for someone using NotTwice. The design decisions
 - **Arguments can be kept out of the journal.** A contract's `redact` names arguments, such as a card number, that are sent but never written down. After a crash, an action that would have to be sent again without them goes to a person.
 - **`nottwice prune --older-than DAYS`** deletes actions that are done or failed and have not changed for that long. A later action never reuses a deleted one's key.
 - **A new journal file is readable only by its owner** on Linux and macOS.
+- **A person can be told at once** when an action needs them: `GuardedTools(on_needs_human=...)`, or `webhook(url)` from `nottwice.adapters.alerts` to post a Slack-style message; the MCP proxy takes `--alert-url`.
+- **The MCP proxy connects again** when its server restarts or ends, instead of failing every later call. A call that fails is checked with a ping first, so one bad call does not cut off the others.
+- **A retry after a crash settles the action** that the crashed worker left half sent, as `recover()` would, instead of answering `needs_human` until `recover()` runs.
 - **`GuardedTools` can be closed**, with `close()` or a `with` block, letting go of the journal, its lock file and its threads.
 - **The journal records its format.** An older journal is upgraded on opening; one written by a newer NotTwice is refused instead of misread.
 - **Tested on Python 3.11 to 3.14, and on Windows and macOS as well as Linux.**
