@@ -157,6 +157,10 @@ uv run nottwice mcp-proxy --contracts contracts.toml --listen 127.0.0.1:8800 -- 
 
 The client then connects to `http://127.0.0.1:8800/mcp`. Each client connection is its own agent session, and all of them share one journal, so a client's retry is recognised while another client's own request is carried out. Anyone who can reach the port can call the server's tools with the proxy's access to them, so the proxy listens beyond this machine only with a token: `--listen 0.0.0.0:8800 --listen-token-env PROXY_TOKEN` makes every request carry `Authorization: Bearer <the value of PROXY_TOKEN>`. Use HTTPS in front of it (a reverse proxy) if the token crosses a network.
 
+The proxy waits 30 seconds for the server's answer to a guarded call, then treats the outcome as unknown. Set `--call-timeout SECONDS` below your client's own timeout: the client then gets the guard's answer instead of giving up and sending the call again.
+
+**With the OpenAI Agents SDK.** Its MCP client resends `call_tool` when a reply is lost if `max_retry_attempts` is set, so a refund can run twice ([openai/openai-agents-python#6366](https://github.com/openai/openai-agents-python/issues/6366); the SDK documented this but kept the behaviour). Start the proxy as the SDK's MCP server instead of the server itself: `MCPServerStdio(params={"command": "nottwice", "args": ["mcp-proxy", "--contracts", "contracts.toml", "--call-timeout", "8", "--", ...]}, client_session_timeout_seconds=10)`. `uv run --with openai-agents python examples/openai_agents_mcp_retry.py` shows the difference without an API key: two refunds straight to the server, one through the proxy.
+
 If the server goes away, because it restarts or the program the proxy started ends, the proxy connects to it again, and keeps trying, waiting up to 30 seconds between tries. A guarded call that fails meanwhile is an unclear outcome, settled as its contract allows: a Keyed call is resent with its key once the server is back.
 
 A proxy started for one task can name it with `--task`. A call that the server's input schema rules out, such as one with a required argument left out, is not sent either.

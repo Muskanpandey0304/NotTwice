@@ -90,7 +90,9 @@ nottwice mcp-proxy --contracts contracts.toml -- <command that starts the MCP se
 nottwice mcp-proxy --contracts contracts.toml --url https://example.com/mcp   # a remote server
 ```
 
-The first command drafts a contracts file for you to check; the second runs the proxy in front of a local server, and the third in front of a remote one over Streamable HTTP (add `--header "Authorization: Bearer ${TOKEN}"` if it needs one). Add `--listen 127.0.0.1:8800` for clients that connect to MCP servers by URL. The [guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
+The first command drafts a contracts file for you to check; the second runs the proxy in front of a local server, and the third in front of a remote one over Streamable HTTP (add `--header "Authorization: Bearer ${TOKEN}"` if it needs one). Add `--listen 127.0.0.1:8800` for clients that connect to MCP servers by URL.
+
+It works with the OpenAI Agents SDK, whose MCP retry can refund twice after a lost reply ([#6366](https://github.com/openai/openai-agents-python/issues/6366)): `uv run --with openai-agents python examples/openai_agents_mcp_retry.py` shows two refunds without the proxy and one with it, no API key needed. The [guide](https://github.com/Muskanpandey0304/NotTwice/blob/main/docs/GUIDE.md) covers async tools, call IDs, restarts, several processes sharing a journal, and what happens when an action needs a person.
 
 ## How it works
 

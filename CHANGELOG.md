@@ -17,6 +17,10 @@ Each release lists what changed for someone using NotTwice. The design decisions
 - **A person can be told at once** when an action needs them: `GuardedTools(on_needs_human=...)`, or `webhook(url)` from `nottwice.adapters.alerts` to post a Slack-style message; the MCP proxy takes `--alert-url`.
 - **The MCP proxy connects again** when its server restarts or ends, instead of failing every later call. A call that fails is checked with a ping first, so one bad call does not cut off the others.
 - **A retry after a crash settles the action** that the crashed worker left half sent, as `recover()` would, instead of answering `needs_human` until `recover()` runs.
+- **`nottwice mcp-proxy --call-timeout SECONDS`** sets how long to wait for the server's answer to a guarded call (30). Keep it below the client's own timeout.
+- **An example with the OpenAI Agents SDK** (`examples/openai_agents_mcp_retry.py`) reproduces openai/openai-agents-python#6366, a refund made twice by the SDK's MCP retry, and shows the proxy making it once.
+- **Fixed: the proxy now serves clients of MCP's newer protocol (2026-07-28)**, such as the OpenAI Agents SDK. It passed such a client's request details on to the server, which refused them.
+- **Fixed: a server the proxy starts gets the proxy's environment.** It got only a few variables before, so a token set for the proxy in a client's settings did not reach the server.
 - **`GuardedTools` can be closed**, with `close()` or a `with` block, letting go of the journal, its lock file and its threads.
 - **The journal records its format.** An older journal is upgraded on opening; one written by a newer NotTwice is refused instead of misread.
 - **Tested on Python 3.11 to 3.14, and on Windows and macOS as well as Linux.**

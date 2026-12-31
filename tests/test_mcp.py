@@ -9,6 +9,7 @@ and have a client give up on a slow call.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ import pytest
 pytest.importorskip("mcp")
 
 import anyio
-from mcp import ClientSession, MCPError, StdioServerParameters, stdio_client
+from mcp import Client, ClientSession, MCPError, StdioServerParameters, stdio_client
 
 from nottwice import Keyed, Lookup, Natural
 from nottwice.adapters.contracts_file import contract_from, load_contracts
@@ -131,6 +132,40 @@ def test_a_client_that_gives_up_and_tries_again_refunds_once(tmp_path: Path) -> 
     assert receipt["status"] == "done"
     assert receipt["occurrence"] == 1  # the same action, not a second one
     assert log == "1042 10\n"
+
+
+def test_a_client_of_the_newer_protocol_is_served(tmp_path: Path) -> None:
+    # The OpenAI Agents SDK, among others, speaks MCP 2026-07-28. The proxy must not pass that
+    # client's request details on to a server it reached with the older handshake.
+    params, log = _typed_proxy(tmp_path, 0.0)
+
+    async def run() -> tuple[list[str], Any]:
+        async with Client(params) as client:  # negotiates the newest protocol it can
+            tools = [tool.name for tool in (await client.list_tools()).tools]
+            return tools, await client.call_tool("refund", REFUND)
+
+    tools, answer = anyio.run(run)
+    assert "refund" in tools
+    assert json.loads(_text(answer))["status"] == "done"
+    assert log.read_text() == "1042 10\n"
+
+
+def test_the_server_gets_the_proxy_environment(tmp_path: Path) -> None:
+    # A token set for the proxy in a client's settings is meant for the server behind it.
+    params, log = _typed_proxy(tmp_path, 0.0)
+    args = list(params.args)
+    args[args.index(str(log))] = "-"  # the server reads its log file from REFUND_LOG
+    params = StdioServerParameters(
+        command=params.command, args=args, env={**os.environ, "REFUND_LOG": str(log)}
+    )
+
+    async def run() -> Any:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            return await session.call_tool("refund", REFUND)
+
+    assert json.loads(_text(anyio.run(run)))["status"] == "done"
+    assert log.read_text() == "1042 10\n"
 
 
 def test_a_call_the_server_would_refuse_is_not_sent(tmp_path: Path) -> None:

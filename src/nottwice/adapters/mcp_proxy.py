@@ -176,7 +176,11 @@ async def connect(upstream: Upstream) -> AsyncIterator[ClientSession]:
             yield session
     else:
         command = upstream.command
-        params = StdioServerParameters(command=command[0], args=list(command[1:]))
+        # The server gets the proxy's whole environment, as it would if the client started it
+        # itself: a token set for the proxy in the client's settings is meant for the server.
+        params = StdioServerParameters(
+            command=command[0], args=list(command[1:]), env=dict(os.environ)
+        )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             yield session
@@ -237,7 +241,7 @@ class Link:
         with anyio.move_on_after(self.wait):
             await self._up.wait()
         if self.session is None:
-            raise Unreachable(f"the server did not answer within {self.wait:.0f} seconds")
+            raise Unreachable(f"the server did not answer within {self.wait:g} seconds")
         return self.session
 
     async def check(self, session: ClientSession) -> None:
@@ -343,7 +347,7 @@ class McpTransport:
         except Unreachable as error:  # not sent; but an earlier try of it may have been
             return Reply("error", detail=f"{error}, so nothing was sent this time")
         except TimeoutError:
-            return Reply("timeout", detail=f"no answer within {self.timeout:.0f} seconds")
+            return Reply("timeout", detail=f"no answer within {self.timeout:g} seconds")
         except Exception as error:  # the call may or may not have reached the server
             return Reply("error", detail=f"{type(error).__name__}: {error}")
         return reply_from(result)
@@ -422,13 +426,25 @@ def serve(
     listen: Listen | None = None,
     on_needs_human: Callable[[Alert], None] | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    call_timeout: float = 30.0,
 ) -> None:
     """`task` names the task this proxy serves, so that a restart of it does not repeat what it
     did. Without it, what an earlier run was told was done can be asked for again. `listen`:
     serve clients over HTTP there, instead of one client over stdio. `on_needs_human`: told
     each time an action starts to wait for a person. `on_event`: told of each decision and
-    change of state."""
-    anyio.run(_main, contracts_path, server, journal, task, listen, on_needs_human, on_event)
+    change of state. `call_timeout`: how long to wait for the server's answer to a guarded
+    call before its outcome counts as unknown."""
+    anyio.run(
+        _main,
+        contracts_path,
+        server,
+        journal,
+        task,
+        listen,
+        on_needs_human,
+        on_event,
+        call_timeout,
+    )
 
 
 async def _main(
@@ -439,6 +455,7 @@ async def _main(
     listen: Listen | None,
     on_needs_human: Callable[[Alert], None] | None,
     on_event: Callable[[str, dict[str, Any]], None] | None,
+    call_timeout: float,
 ) -> None:
     contracts = load_contracts(contracts_path)
 
@@ -446,7 +463,7 @@ async def _main(
         transport.learn(await all_tools(session))
 
     link = Link(remote, opened)
-    transport = McpTransport(link)
+    transport = McpTransport(link, timeout=call_timeout)
     async with anyio.create_task_group() as connection:
         await connection.start(link.run)
         for name, schema in transport.schemas.items():
@@ -504,7 +521,11 @@ async def _main(
                 raise
 
         async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
-            listed = await passing(lambda session: session.list_tools(params=params))
+            # Only the page is passed on: the rest of a client's request (its protocol
+            # version, in the newer one) is about its own connection, not the server's.
+            cursor = getattr(params, "cursor", None)
+            page = types.PaginatedRequestParams(cursor=cursor) if cursor else None
+            listed = await passing(lambda session: session.list_tools(params=page))
             transport.learn(listed.tools)
             return types.ListToolsResult(
                 tools=as_offered(listed.tools, contracts), next_cursor=listed.next_cursor

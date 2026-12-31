@@ -372,6 +372,7 @@ def cmd_mcp_proxy(args: argparse.Namespace) -> int:
         listen=listen,
         on_needs_human=alert,
         on_event=on_event,
+        call_timeout=args.call_timeout,
     )
     return 0
 
@@ -440,6 +441,16 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     what = "happened" if args.done else "did not happen"
     print(f"recorded: {describe(action.tool, action.args, action.args)} {what}")
     return 0
+
+
+def _seconds(text: str) -> float:
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text!r}") from None
+    if not seconds > 0:
+        raise argparse.ArgumentTypeError("must be more than 0 seconds")
+    return seconds
 
 
 def _days(text: str) -> float:
@@ -601,6 +612,15 @@ def build_parser() -> argparse.ArgumentParser:
     proxy.add_argument(
         "--task",
         help="the one task this proxy serves: a restart then does not repeat what it already did",
+    )
+    proxy.add_argument(
+        "--call-timeout",
+        type=_seconds,
+        default=30.0,
+        metavar="SECONDS",
+        help="how long to wait for the server's answer to a guarded call before its outcome "
+        "counts as unknown (30). Keep it below your client's own timeout, so the client gets "
+        "the guard's answer instead of giving up and sending the call again",
     )
     proxy.add_argument(
         "--log",
